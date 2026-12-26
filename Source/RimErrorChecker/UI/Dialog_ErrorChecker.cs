@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -271,7 +270,7 @@ public sealed class Dialog_ErrorChecker : Window
         if (Widgets.ButtonText(copyIdRect, "Copy PackageId"))
         {
             GUIUtility.systemCopyBuffer = group.PackageId;
-            Messages.Message($"Copied '{group.PackageId}' for RimPy/RimSort.", MessageTypeDefOf.TaskCompletion, false);
+            Messages.Message($"Copied '{group.PackageId}' for RimSort.", MessageTypeDefOf.TaskCompletion, false);
         }
 
         Text.WordWrap = true;
@@ -281,11 +280,15 @@ public sealed class Dialog_ErrorChecker : Window
     {
         try
         {
-            Process.Start(new ProcessStartInfo
+            var activeMods = LoadedModManager.RunningModsListForReading;
+            var allowedRoots = activeMods?.Select(m => m?.RootDir);
+            if (!SafePathHelper.TryBuildAllowedFolderUri(dir, allowedRoots, out var fileUri))
             {
-                FileName = dir,
-                UseShellExecute = true
-            });
+                Log.Warning($"[RimErrorChecker] Refused to open unrecognized or invalid folder path: '{dir}'");
+                return;
+            }
+
+            Application.OpenURL(fileUri);
         }
         catch (Exception ex)
         {

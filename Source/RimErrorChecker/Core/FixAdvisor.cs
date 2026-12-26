@@ -103,7 +103,7 @@ public static class FixAdvisor
 
         var combined = $"{error.Message}\n{error.StackTrace}";
 
-        // 1. Multi-mod Harmony patch conflict (live-only insight RimPy can't see).
+        // 1. Multi-mod Harmony patch conflict (live-only insight RimSort can't see).
         if (error.ConflictingHarmonyMods.Count >= 2)
         {
             AddUnique(
@@ -206,7 +206,7 @@ public static class FixAdvisor
         {
             AddUnique(
                 fixes,
-                $"Use 'Copy PackageId' to find and disable '{target}' in RimPy/RimSort (or 'Open Mod Folder' to inspect it) on a test save to confirm.");
+                $"Use 'Copy PackageId' to find and disable '{target}' in RimSort (or 'Open Mod Folder' to inspect it) on a test save to confirm.");
         }
 
         error.SuggestedFixes = fixes;
