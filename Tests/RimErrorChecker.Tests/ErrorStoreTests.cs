@@ -110,9 +110,19 @@ public sealed class ErrorStoreTests
         Assert.True(entry.IsActiveSpam(t0 + TimeSpan.TicksPerMillisecond * 500));
         Assert.True(entry.PeakHitsPerSecond >= 6f);
 
-        // Decays after 2s of silence.
-        Assert.False(entry.IsActiveSpam(t0 + TimeSpan.TicksPerSecond * 3));
-        Assert.Equal(0f, entry.GetActiveRate(t0 + TimeSpan.TicksPerSecond * 3));
+        // Still active spam in the 1s..2s grace period after a burst pauses.
+        Assert.True(entry.IsActiveSpam(t0 + TimeSpan.TicksPerMillisecond * 1200));
+        Assert.True(entry.GetActiveRate(t0 + TimeSpan.TicksPerMillisecond * 1200) >= 6f);
+
+        // Single hit in the next window keeps the previous window rate until that window expires, then drops to 1/s.
+        Assert.True(ErrorStore.TryRecordRepeatAt(ErrorSeverity.Error, "LagSpam", t0 + TimeSpan.TicksPerMillisecond * 1400));
+        Assert.True(entry.IsActiveSpam(t0 + TimeSpan.TicksPerMillisecond * 1900));
+        Assert.Equal(1f, entry.GetActiveRate(t0 + TimeSpan.TicksPerMillisecond * 2600));
+        Assert.False(entry.IsActiveSpam(t0 + TimeSpan.TicksPerMillisecond * 2600));
+
+        // Decays to 0 after 2s of silence; peak stays preserved.
+        Assert.False(entry.IsActiveSpam(t0 + TimeSpan.TicksPerMillisecond * 3600));
+        Assert.Equal(0f, entry.GetActiveRate(t0 + TimeSpan.TicksPerMillisecond * 3600));
         Assert.True(entry.PeakHitsPerSecond >= 6f);
     }
 
@@ -172,5 +182,28 @@ public sealed class ErrorStoreTests
         Assert.Equal(0, errs);
         Assert.Equal(1, warns);
         Assert.False(hasSpam);
+    }
+
+    [Fact]
+    public void GetLiveSummaryAt_IgnoresWarningSpamWhenWarningsExcluded()
+    {
+        var t0 = new DateTime(2026, 12, 27, 1, 0, 0, DateTimeKind.Utc).Ticks;
+
+        ErrorStore.RecordCore(ErrorSeverity.Error, "QuietErr", "", null, 1, false, false, null, null, null, t0);
+        ErrorStore.RecordCore(ErrorSeverity.Warning, "SpamWarn", "", null, 1, false, false, null, null, null, t0);
+        for (var i = 1; i <= 5; i++)
+        {
+            ErrorStore.TryRecordRepeatAt(ErrorSeverity.Warning, "SpamWarn", t0 + i * TimeSpan.TicksPerMillisecond * 10);
+        }
+
+        ErrorStore.GetLiveSummaryAt(t0 + TimeSpan.TicksPerMillisecond * 200, out var errs, out var warns, out var hasSpam, includeWarningsInSpam: false);
+        Assert.Equal(1, errs);
+        Assert.Equal(1, warns);
+        Assert.False(hasSpam);
+
+        ErrorStore.GetLiveSummaryAt(t0 + TimeSpan.TicksPerMillisecond * 200, out errs, out warns, out hasSpam, includeWarningsInSpam: true);
+        Assert.Equal(1, errs);
+        Assert.Equal(1, warns);
+        Assert.True(hasSpam);
     }
 }

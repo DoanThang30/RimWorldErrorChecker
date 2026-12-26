@@ -21,6 +21,7 @@ public sealed class Dialog_ErrorChecker : Window
     private const float ColumnGap = 12f;
     private const float ScrollbarReserve = 18f;
     private const float CardGap = 10f;
+    private const float SpamRefreshIntervalSeconds = 0.5f;
 
     private static readonly Color ErrorColor = new(1f, 0.42f, 0.42f);
     private static readonly Color WarningColor = new(1f, 0.85f, 0.35f);
@@ -62,10 +63,22 @@ public sealed class Dialog_ErrorChecker : Window
     private readonly HashSet<string> _expandedKeys = new(StringComparer.Ordinal);
     private int _expandedRevision;
 
+    // Base snapshot/filter/group cache (Errors tab).
+    private int _baseVersion = -1;
+    private int _baseMuteVersion = -1;
+    private string _baseFilterKey = string.Empty;
+    private float _nextSpamRefreshTime;
+    private bool _cachedHadActiveSpam;
+    private int _baseCacheRevision;
+    private int _cachedTotalErrors;
+    private int _cachedTotalWarnings;
+    private int _cachedMutedCount;
+    private List<CapturedError> _cachedVisibleErrors = new();
+    private List<ModGroupSummary> _cachedModGroups = new();
+
     // Height cache for viewport culling (Errors tab).
-    private int _cachedVersion = -1;
-    private int _cachedMuteVersion = -1;
-    private string _cachedFilterKey = string.Empty;
+    private int _cachedLayoutBaseRev = -1;
+    private string? _cachedLayoutModId;
     private float _cachedViewWidth = -1f;
     private int _cachedExpandedRev = -1;
     private List<CapturedError> _cachedFiltered = new();
@@ -77,8 +90,13 @@ public sealed class Dialog_ErrorChecker : Window
     private bool _conflictsScanned;
     private int _conflictsRevision;
     private List<HarmonyConflictInfo> _allConflicts = new();
-    private int _cachedConflictRev = -1;
-    private string _cachedConflictFilterKey = string.Empty;
+    private int _conflictsBaseRev = -1;
+    private string _conflictsBaseQuery = string.Empty;
+    private int _conflictsFilteredRevision;
+    private List<HarmonyConflictInfo> _cachedVisibleConflicts = new();
+    private List<ConflictModSummary> _cachedConflictModGroups = new();
+    private int _cachedConflictLayoutRev = -1;
+    private string? _cachedConflictLayoutModId;
     private float _cachedConflictViewWidth = -1f;
     private List<HarmonyConflictInfo> _cachedConflictsFiltered = new();
     private float[] _cachedConflictHeights = Array.Empty<float>();
@@ -90,6 +108,7 @@ public sealed class Dialog_ErrorChecker : Window
         public string PackageId { get; set; } = string.Empty;
         public string ModName { get; set; } = string.Empty;
         public string RootDir { get; set; } = string.Empty;
+        public bool HasFolder { get; set; }
         public int LoadOrder { get; set; } = -1;
         public int Errors { get; set; }
         public int Warnings { get; set; }
@@ -124,17 +143,13 @@ public sealed class Dialog_ErrorChecker : Window
         try
         {
             var nowTicks = DateTime.UtcNow.Ticks;
-            var allItems = ErrorStore.GetSnapshot();
-            var visibleErrors = ApplyBaseFilters(allItems, nowTicks, out var mutedCount);
-
-            var totalErrors = allItems.Count(e => e.Severity == ErrorSeverity.Error);
-            var totalWarnings = allItems.Count(e => e.Severity == ErrorSeverity.Warning);
+            EnsureErrorsBaseCache(nowTicks);
 
             DrawHeader(
                 new Rect(inRect.x, inRect.y, inRect.width, HeaderHeight),
-                totalErrors,
-                totalWarnings,
-                visibleErrors);
+                _cachedTotalErrors,
+                _cachedTotalWarnings,
+                _cachedVisibleErrors);
 
             var tabY = inRect.y + HeaderHeight + 4f;
             DrawTabBar(new Rect(inRect.x, tabY, inRect.width, TabBarHeight));
@@ -142,7 +157,7 @@ public sealed class Dialog_ErrorChecker : Window
             var filterY = tabY + TabBarHeight + 4f;
             if (_activeTab == ActiveTab.Errors)
             {
-                DrawErrorFilterBar(new Rect(inRect.x, filterY, inRect.width, FilterBarHeight), mutedCount);
+                DrawErrorFilterBar(new Rect(inRect.x, filterY, inRect.width, FilterBarHeight), _cachedMutedCount);
             }
             else
             {
@@ -161,11 +176,12 @@ public sealed class Dialog_ErrorChecker : Window
 
             if (_activeTab == ActiveTab.Errors)
             {
-                DrawErrorsBody(leftRect, rightRect, visibleErrors, nowTicks);
+                DrawErrorsBody(leftRect, rightRect, _cachedVisibleErrors, _cachedModGroups, nowTicks);
             }
             else
             {
-                DrawConflictsBody(leftRect, rightRect);
+                EnsureConflictsBaseCache();
+                DrawConflictsBody(leftRect, rightRect, _cachedVisibleConflicts, _cachedConflictModGroups);
             }
         }
         finally
@@ -179,14 +195,10 @@ public sealed class Dialog_ErrorChecker : Window
 
     private void EnsureConflictsScanned()
     {
-        if (_conflictsScanned)
+        if (!_conflictsScanned)
         {
-            return;
+            RescanConflicts();
         }
-
-        _allConflicts = HarmonyConflictScanner.ScanActiveConflicts();
-        _conflictsScanned = true;
-        _conflictsRevision++;
     }
 
     private void RescanConflicts()
@@ -194,6 +206,73 @@ public sealed class Dialog_ErrorChecker : Window
         _allConflicts = HarmonyConflictScanner.ScanActiveConflicts();
         _conflictsScanned = true;
         _conflictsRevision++;
+    }
+
+    private void EnsureErrorsBaseCache(long nowTicks)
+    {
+        var version = ErrorStore.Version;
+        var muteVersion = MuteRegistry.Version;
+        var filterKey = $"{_showWarnings}|{_spamOnly}|{_showMuted}|{(int)_confidenceFilter}|{_searchQuery}";
+        var nowRealtime = Time.realtimeSinceStartup;
+        var spamTickDue = (_spamOnly || _cachedHadActiveSpam) && nowRealtime >= _nextSpamRefreshTime;
+
+        if (version == _baseVersion &&
+            muteVersion == _baseMuteVersion &&
+            string.Equals(filterKey, _baseFilterKey, StringComparison.Ordinal) &&
+            !spamTickDue)
+        {
+            return;
+        }
+
+        var allItems = ErrorStore.GetSnapshot();
+        var totalErrors = 0;
+        var totalWarnings = 0;
+        var hadSpam = false;
+
+        for (var i = 0; i < allItems.Count; i++)
+        {
+            var e = allItems[i];
+            if (e.Severity == ErrorSeverity.Error)
+            {
+                totalErrors++;
+            }
+            else if (e.Severity == ErrorSeverity.Warning)
+            {
+                totalWarnings++;
+            }
+
+            if (!hadSpam && e.IsActiveSpam(nowTicks))
+            {
+                hadSpam = true;
+            }
+        }
+
+        _cachedVisibleErrors = ApplyBaseFilters(allItems, nowTicks, out var mutedCount);
+        _cachedModGroups = BuildModGroups(_cachedVisibleErrors);
+        _cachedTotalErrors = totalErrors;
+        _cachedTotalWarnings = totalWarnings;
+        _cachedMutedCount = mutedCount;
+        _cachedHadActiveSpam = hadSpam;
+        _baseVersion = version;
+        _baseMuteVersion = muteVersion;
+        _baseFilterKey = filterKey;
+        _nextSpamRefreshTime = nowRealtime + SpamRefreshIntervalSeconds;
+        _baseCacheRevision++;
+    }
+
+    private void EnsureConflictsBaseCache()
+    {
+        if (_conflictsBaseRev == _conflictsRevision &&
+            string.Equals(_conflictsBaseQuery, _searchQuery, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _cachedVisibleConflicts = ApplyConflictFilters();
+        _cachedConflictModGroups = BuildConflictModGroups(_cachedVisibleConflicts);
+        _conflictsBaseRev = _conflictsRevision;
+        _conflictsBaseQuery = _searchQuery;
+        _conflictsFilteredRevision++;
     }
 
     private List<CapturedError> ApplyBaseFilters(List<CapturedError> allItems, long nowTicks, out int mutedCount)
@@ -338,9 +417,14 @@ public sealed class Dialog_ErrorChecker : Window
 
     private string BuildActiveMarkdownReport(List<CapturedError> visibleErrors)
     {
-        return _activeTab == ActiveTab.Errors
-            ? BuildMarkdownReport(visibleErrors)
-            : BuildConflictsMarkdownReport(ApplyConflictFilters());
+        if (_activeTab == ActiveTab.Errors)
+        {
+            return BuildMarkdownReport(visibleErrors);
+        }
+
+        EnsureConflictsScanned();
+        EnsureConflictsBaseCache();
+        return BuildConflictsMarkdownReport(_cachedVisibleConflicts);
     }
 
     private void DrawTabBar(Rect rect)
@@ -389,39 +473,46 @@ public sealed class Dialog_ErrorChecker : Window
         Text.Font = GameFont.Small;
         Text.Anchor = TextAnchor.MiddleLeft;
 
-        var searchLabelRect = new Rect(rect.x, rect.y, 52f, rect.height);
-        Widgets.Label(searchLabelRect, "Search:");
+        // Right-align controls inward so resizing narrower never clips checkboxes.
+        var cursorX = rect.xMax;
 
-        var rightControlsWidth = 594f;
-        var searchWidth = Math.Max(120f, rect.width - 56f - rightControlsWidth);
-        var searchRect = new Rect(searchLabelRect.xMax + 4f, rect.y + 2f, searchWidth, rect.height - 4f);
-        _searchQuery = Widgets.TextField(searchRect, _searchQuery);
+        const float mutedWidth = 104f;
+        var mutedRect = new Rect(cursorX - mutedWidth, rect.y + 2f, mutedWidth, rect.height - 4f);
+        Widgets.CheckboxLabeled(mutedRect, $"Muted ({mutedCount})", ref _showMuted);
+        cursorX = mutedRect.x - 8f;
 
-        var x = searchRect.xMax + 10f;
+        const float spamWidth = 72f;
+        var spamRect = new Rect(cursorX - spamWidth, rect.y + 2f, spamWidth, rect.height - 4f);
+        Widgets.CheckboxLabeled(spamRect, "Spam", ref _spamOnly);
+        cursorX = spamRect.x - 8f;
+
+        const float warnWidth = 94f;
+        var warnRect = new Rect(cursorX - warnWidth, rect.y + 2f, warnWidth, rect.height - 4f);
+        Widgets.CheckboxLabeled(warnRect, "Warnings", ref _showWarnings);
+        cursorX = warnRect.x - 8f;
+
         var confLabel = _confidenceFilter switch
         {
-            ConfidenceFilter.HighOnly => "Confidence: High",
-            ConfidenceFilter.MedOrHigh => "Confidence: Med+",
-            _ => "Confidence: All"
+            ConfidenceFilter.HighOnly => "Conf: High",
+            ConfidenceFilter.MedOrHigh => "Conf: Med+",
+            _ => "Conf: All"
         };
-        var confRect = new Rect(x, rect.y + 1f, 140f, rect.height - 2f);
+        const float confWidth = 108f;
+        var confRect = new Rect(cursorX - confWidth, rect.y + 1f, confWidth, rect.height - 2f);
         if (Widgets.ButtonText(confRect, confLabel))
         {
             _confidenceFilter = (ConfidenceFilter)(((int)_confidenceFilter + 1) % 3);
             _rightScroll = Vector2.zero;
         }
+        cursorX = confRect.x - 10f;
 
-        x = confRect.xMax + 12f;
-        var warnRect = new Rect(x, rect.y + 2f, 128f, rect.height - 4f);
-        Widgets.CheckboxLabeled(warnRect, "Show Warnings", ref _showWarnings);
+        var searchLabelRect = new Rect(rect.x, rect.y, 52f, rect.height);
+        Widgets.Label(searchLabelRect, "Search:");
 
-        x = warnRect.xMax + 10f;
-        var spamRect = new Rect(x, rect.y + 2f, 96f, rect.height - 4f);
-        Widgets.CheckboxLabeled(spamRect, "Spam Only", ref _spamOnly);
-
-        x = spamRect.xMax + 10f;
-        var mutedRect = new Rect(x, rect.y + 2f, 140f, rect.height - 4f);
-        Widgets.CheckboxLabeled(mutedRect, $"Show Muted ({mutedCount})", ref _showMuted);
+        var searchX = searchLabelRect.xMax + 4f;
+        var searchWidth = Math.Max(60f, cursorX - searchX);
+        var searchRect = new Rect(searchX, rect.y + 2f, searchWidth, rect.height - 4f);
+        _searchQuery = Widgets.TextField(searchRect, _searchQuery);
     }
 
     private void DrawConflictFilterBar(Rect rect)
@@ -443,9 +534,8 @@ public sealed class Dialog_ErrorChecker : Window
         }
     }
 
-    private void DrawErrorsBody(Rect leftRect, Rect rightRect, List<CapturedError> visibleItems, long nowTicks)
+    private void DrawErrorsBody(Rect leftRect, Rect rightRect, List<CapturedError> visibleItems, List<ModGroupSummary> groups, long nowTicks)
     {
-        var groups = BuildModGroups(visibleItems);
         ModGroupSummary? selectedGroup = null;
         if (_selectedModId != null)
         {
@@ -477,7 +567,7 @@ public sealed class Dialog_ErrorChecker : Window
         Text.Anchor = TextAnchor.MiddleLeft;
         Text.WordWrap = false;
 
-        var hasFolder = !string.IsNullOrEmpty(group.RootDir) && Directory.Exists(group.RootDir);
+        var hasFolder = group.HasFolder;
         var btnsWidth = hasFolder ? 364f : 236f;
         var orderPrefix = group.LoadOrder >= 0 ? $"#{group.LoadOrder}  " : string.Empty;
         var infoRect = new Rect(inner.x, inner.y, Math.Max(40f, inner.width - btnsWidth - 8f), inner.height);
@@ -621,17 +711,12 @@ public sealed class Dialog_ErrorChecker : Window
         const float cardPad = 10f;
         var contentWidth = Math.Max(80f, viewWidth - cardPad * 2f);
 
-        var filterKey = $"{_selectedModId}|{_showWarnings}|{_spamOnly}|{_showMuted}|{(int)_confidenceFilter}|{_searchQuery}";
-        var version = ErrorStore.Version;
-        var muteVersion = MuteRegistry.Version;
-
-        if (version != _cachedVersion ||
-            muteVersion != _cachedMuteVersion ||
-            !string.Equals(filterKey, _cachedFilterKey, StringComparison.Ordinal) ||
+        if (_baseCacheRevision != _cachedLayoutBaseRev ||
+            !string.Equals(_selectedModId, _cachedLayoutModId, StringComparison.OrdinalIgnoreCase) ||
             Math.Abs(viewWidth - _cachedViewWidth) > 0.5f ||
             _expandedRevision != _cachedExpandedRev)
         {
-            RebuildLayoutCache(visibleItems, contentWidth, cardPad, viewWidth, filterKey, version, muteVersion, nowTicks);
+            RebuildLayoutCache(visibleItems, contentWidth, cardPad, viewWidth, nowTicks);
         }
 
         if (_cachedFiltered.Count == 0)
@@ -680,9 +765,6 @@ public sealed class Dialog_ErrorChecker : Window
         float contentWidth,
         float cardPad,
         float viewWidth,
-        string filterKey,
-        int version,
-        int muteVersion,
         long nowTicks)
     {
         var filtered = _selectedModId == null
@@ -712,9 +794,8 @@ public sealed class Dialog_ErrorChecker : Window
         _cachedHeights = heights;
         _cachedOffsets = offsets;
         _cachedTotalHeight = y;
-        _cachedVersion = version;
-        _cachedMuteVersion = muteVersion;
-        _cachedFilterKey = filterKey;
+        _cachedLayoutBaseRev = _baseCacheRevision;
+        _cachedLayoutModId = _selectedModId;
         _cachedViewWidth = viewWidth;
         _cachedExpandedRev = _expandedRevision;
     }
@@ -907,11 +988,8 @@ public sealed class Dialog_ErrorChecker : Window
         GUI.color = Color.white;
     }
 
-    private void DrawConflictsBody(Rect leftRect, Rect rightRect)
+    private void DrawConflictsBody(Rect leftRect, Rect rightRect, List<HarmonyConflictInfo> visibleConflicts, List<ConflictModSummary> modGroups)
     {
-        var visibleConflicts = ApplyConflictFilters();
-        var modGroups = BuildConflictModGroups(visibleConflicts);
-
         if (_selectedConflictModId != null &&
             modGroups.All(g => !string.Equals(g.PackageId, _selectedConflictModId, StringComparison.OrdinalIgnoreCase)))
         {
@@ -1003,10 +1081,9 @@ public sealed class Dialog_ErrorChecker : Window
         var viewWidth = Math.Max(120f, outRect.width - ScrollbarReserve);
         const float cardPad = 10f;
         var contentWidth = Math.Max(80f, viewWidth - cardPad * 2f);
-        var filterKey = $"{_selectedConflictModId}|{_searchQuery}";
 
-        if (_conflictsRevision != _cachedConflictRev ||
-            !string.Equals(filterKey, _cachedConflictFilterKey, StringComparison.Ordinal) ||
+        if (_conflictsFilteredRevision != _cachedConflictLayoutRev ||
+            !string.Equals(_selectedConflictModId, _cachedConflictLayoutModId, StringComparison.OrdinalIgnoreCase) ||
             Math.Abs(viewWidth - _cachedConflictViewWidth) > 0.5f)
         {
             var filtered = _selectedConflictModId == null
@@ -1029,8 +1106,8 @@ public sealed class Dialog_ErrorChecker : Window
             _cachedConflictHeights = heights;
             _cachedConflictOffsets = offsets;
             _cachedConflictTotalHeight = y;
-            _cachedConflictRev = _conflictsRevision;
-            _cachedConflictFilterKey = filterKey;
+            _cachedConflictLayoutRev = _conflictsFilteredRevision;
+            _cachedConflictLayoutModId = _selectedConflictModId;
             _cachedConflictViewWidth = viewWidth;
         }
 
@@ -1168,6 +1245,7 @@ public sealed class Dialog_ErrorChecker : Window
                     PackageId = first.BlamedPackageId,
                     ModName = first.BlamedModName,
                     RootDir = first.BlamedModRootDir,
+                    HasFolder = !string.IsNullOrEmpty(first.BlamedModRootDir) && Directory.Exists(first.BlamedModRootDir),
                     LoadOrder = first.BlamedModLoadOrder,
                     Errors = g.Count(e => e.Severity == ErrorSeverity.Error),
                     Warnings = g.Count(e => e.Severity == ErrorSeverity.Warning)

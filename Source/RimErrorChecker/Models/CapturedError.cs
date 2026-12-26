@@ -111,7 +111,7 @@ public sealed class CapturedError
                 return Math.Max(CurrentHitsPerSecond, RateWindowHits);
             }
 
-            return CurrentHitsPerSecond;
+            return RateWindowHits;
         }
     }
 

@@ -109,12 +109,21 @@ public static class ErrorStore
         return false;
     }
 
-    public static void GetLiveSummary(out int unmutedErrors, out int unmutedWarnings, out bool hasActiveSpam)
+    public static void GetLiveSummary(
+        out int unmutedErrors,
+        out int unmutedWarnings,
+        out bool hasActiveSpam,
+        bool includeWarningsInSpam = false)
     {
-        GetLiveSummaryAt(DateTime.UtcNow.Ticks, out unmutedErrors, out unmutedWarnings, out hasActiveSpam);
+        GetLiveSummaryAt(DateTime.UtcNow.Ticks, out unmutedErrors, out unmutedWarnings, out hasActiveSpam, includeWarningsInSpam);
     }
 
-    internal static void GetLiveSummaryAt(long nowUtcTicks, out int unmutedErrors, out int unmutedWarnings, out bool hasActiveSpam)
+    internal static void GetLiveSummaryAt(
+        long nowUtcTicks,
+        out int unmutedErrors,
+        out int unmutedWarnings,
+        out bool hasActiveSpam,
+        bool includeWarningsInSpam = false)
     {
         unmutedErrors = 0;
         unmutedWarnings = 0;
@@ -139,7 +148,9 @@ public static class ErrorStore
                     unmutedWarnings++;
                 }
 
-                if (!hasActiveSpam && entry.IsActiveSpam(nowUtcTicks))
+                if (!hasActiveSpam &&
+                    (entry.Severity == ErrorSeverity.Error || includeWarningsInSpam) &&
+                    entry.IsActiveSpam(nowUtcTicks))
                 {
                     hasActiveSpam = true;
                 }

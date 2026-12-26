@@ -144,7 +144,7 @@ public static class ErrorHudOverlay
         _cachedShowWarnings = showWarnings;
         _nextRefreshTime = now + RefreshIntervalSeconds;
 
-        ErrorStore.GetLiveSummary(out _cachedErrors, out _cachedWarnings, out _cachedHasSpam);
+        ErrorStore.GetLiveSummary(out _cachedErrors, out _cachedWarnings, out _cachedHasSpam, showWarnings);
 
         string baseLabel;
         if (_cachedErrors > 0 && showWarnings && _cachedWarnings > 0)

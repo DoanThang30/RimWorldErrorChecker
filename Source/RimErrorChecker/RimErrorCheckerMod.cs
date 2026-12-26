@@ -81,7 +81,8 @@ internal static class RimErrorCheckerStartup
         ErrorStore.BackfillExistingMessages();
         ErrorStore.ReanalyzeAll();
 
-        if (RimErrorCheckerMod.Settings.AutoOpenOnStartupErrors && ErrorStore.ErrorCount > 0)
+        ErrorStore.GetLiveSummary(out var unmutedErrors, out _, out _);
+        if (RimErrorCheckerMod.Settings.AutoOpenOnStartupErrors && unmutedErrors > 0)
         {
             LongEventHandler.ExecuteWhenFinished(() =>
             {

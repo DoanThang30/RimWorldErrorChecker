@@ -73,8 +73,6 @@ public static class HarmonyConflictScanner
 
             conflicts.Add(new HarmonyConflictInfo
             {
-                TargetType = targetType,
-                MethodName = method.Name,
                 TargetMethod = targetMethod,
                 Risk = HarmonyConflictInfo.ClassifyRisk(participants, distinctMods.Count),
                 DistinctModIds = distinctMods.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToList(),

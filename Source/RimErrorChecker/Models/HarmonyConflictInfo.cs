@@ -22,8 +22,6 @@ public sealed class HarmonyPatchParticipant
 public sealed class HarmonyConflictInfo
 {
     public string TargetMethod { get; set; } = string.Empty;
-    public string TargetType { get; set; } = string.Empty;
-    public string MethodName { get; set; } = string.Empty;
     public HarmonyConflictRisk Risk { get; set; } = HarmonyConflictRisk.Low;
     public List<string> DistinctModIds { get; set; } = new();
     public List<HarmonyPatchParticipant> Patches { get; set; } = new();
