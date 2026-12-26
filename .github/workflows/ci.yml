@@ -1,0 +1,43 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore & Build (1.6 + 1.7)
+        run: dotnet build Source/RimErrorChecker/RimErrorChecker.csproj -c Release
+
+      - name: Run Tests
+        run: dotnet test Tests/RimErrorChecker.Tests/RimErrorChecker.Tests.csproj -c Release
+
+      - name: Package Release Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/RimErrorChecker | Out-Null
+          Copy-Item About, 1.6, 1.7, Defs, LoadFolders.xml, LICENSE, README.md -Destination dist/RimErrorChecker -Recurse
+          Compress-Archive -Path dist/RimErrorChecker -DestinationPath dist/RimErrorChecker.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RimErrorChecker
+          path: dist/RimErrorChecker.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/RimErrorChecker.zip

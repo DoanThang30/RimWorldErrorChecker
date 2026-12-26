@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <KeyBindingCategoryDef>
+    <defName>RimErrorChecker_Controls</defName>
+    <label>RimErrorChecker</label>
+    <description>Controls for opening or closing RimErrorChecker.</description>
+    <isGameUniversal>true</isGameUniversal>
+  </KeyBindingCategoryDef>
+
+  <KeyBindingDef>
+    <defName>RimErrorChecker_ToggleWindow</defName>
+    <category>RimErrorChecker_Controls</category>
+    <label>Toggle Error Checker window</label>
+    <defaultKeyCodeA>None</defaultKeyCodeA>
+  </KeyBindingDef>
+</Defs>
