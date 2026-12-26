@@ -21,7 +21,7 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Restore & Build (1.6 + 1.7)
-        run: dotnet build Source/RimErrorChecker/RimErrorChecker.csproj -c Release
+        run: dotnet build Source/RimErrorChecker/RimErrorChecker.csproj -c Release -m:1
 
       - name: Run Tests
         run: dotnet test Tests/RimErrorChecker.Tests/RimErrorChecker.Tests.csproj -c Release

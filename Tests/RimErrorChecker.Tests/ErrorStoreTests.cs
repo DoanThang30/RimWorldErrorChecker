@@ -13,6 +13,7 @@ public sealed class ErrorStoreTests
     public ErrorStoreTests()
     {
         ErrorStore.Clear();
+        MuteRegistry.ClearAll();
         ErrorStore.ResetTraceBudgetForTests();
     }
 
@@ -92,5 +93,84 @@ public sealed class ErrorStoreTests
         var first = ErrorStore.GetSnapshot()[0];
         Assert.Equal("Patches/Test.xml", first.SourceFile);
         Assert.Equal("Defs/ThingDef", first.SourceXPath);
+    }
+
+    [Fact]
+    public void SpamRate_TracksActiveHitsPeakAndDecaysAfterTwoSeconds()
+    {
+        var t0 = new DateTime(2026, 12, 27, 1, 0, 0, DateTimeKind.Utc).Ticks;
+
+        ErrorStore.RecordCore(ErrorSeverity.Error, "LagSpam", "", null, 1, false, false, null, null, null, t0);
+        for (var i = 1; i <= 5; i++)
+        {
+            Assert.True(ErrorStore.TryRecordRepeatAt(ErrorSeverity.Error, "LagSpam", t0 + i * TimeSpan.TicksPerMillisecond * 50));
+        }
+
+        var entry = ErrorStore.GetSnapshot()[0];
+        Assert.True(entry.IsActiveSpam(t0 + TimeSpan.TicksPerMillisecond * 500));
+        Assert.True(entry.PeakHitsPerSecond >= 6f);
+
+        // Decays after 2s of silence.
+        Assert.False(entry.IsActiveSpam(t0 + TimeSpan.TicksPerSecond * 3));
+        Assert.Equal(0f, entry.GetActiveRate(t0 + TimeSpan.TicksPerSecond * 3));
+        Assert.True(entry.PeakHitsPerSecond >= 6f);
+    }
+
+    [Fact]
+    public void Backfill_DoesNotTriggerActiveSpam()
+    {
+        var t0 = new DateTime(2026, 12, 27, 1, 0, 0, DateTimeKind.Utc).Ticks;
+        ErrorStore.RecordCore(ErrorSeverity.Error, "OldError", "", null, 50, isBackfill: true, false, null, null, null, t0);
+
+        var entry = ErrorStore.GetSnapshot()[0];
+        Assert.False(entry.IsActiveSpam(t0));
+        Assert.Equal(0f, entry.GetActiveRate(t0));
+    }
+
+    [Fact]
+    public void GetLiveSummaryAt_RespectsMuteRegistryAndSpamState()
+    {
+        var t0 = new DateTime(2026, 12, 27, 1, 0, 0, DateTimeKind.Utc).Ticks;
+
+        ErrorStore.RecordCore(
+            ErrorSeverity.Error,
+            "NoisyModErr",
+            "",
+            null,
+            1,
+            false,
+            false,
+            null,
+            null,
+            e => e.BlamedPackageId = "author.noisy",
+            t0);
+        for (var i = 1; i <= 5; i++)
+        {
+            ErrorStore.TryRecordRepeatAt(ErrorSeverity.Error, "NoisyModErr", t0 + i * TimeSpan.TicksPerMillisecond * 10);
+        }
+
+        ErrorStore.RecordCore(
+            ErrorSeverity.Warning,
+            "GentleWarn",
+            "",
+            null,
+            1,
+            false,
+            false,
+            null,
+            null,
+            e => e.BlamedPackageId = "author.other",
+            t0);
+
+        ErrorStore.GetLiveSummaryAt(t0 + TimeSpan.TicksPerMillisecond * 200, out var errs, out var warns, out var hasSpam);
+        Assert.Equal(1, errs);
+        Assert.Equal(1, warns);
+        Assert.True(hasSpam);
+
+        MuteRegistry.ToggleModMute("AUTHOR.NOISY");
+        ErrorStore.GetLiveSummaryAt(t0 + TimeSpan.TicksPerMillisecond * 200, out errs, out warns, out hasSpam);
+        Assert.Equal(0, errs);
+        Assert.Equal(1, warns);
+        Assert.False(hasSpam);
     }
 }

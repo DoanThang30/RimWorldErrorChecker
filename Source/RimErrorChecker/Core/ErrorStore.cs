@@ -83,6 +83,11 @@ public static class ErrorStore
 
     public static bool TryRecordRepeat(ErrorSeverity severity, string? message)
     {
+        return TryRecordRepeatAt(severity, message, DateTime.UtcNow.Ticks);
+    }
+
+    internal static bool TryRecordRepeatAt(ErrorSeverity severity, string? message, long nowUtcTicks)
+    {
         if (string.IsNullOrWhiteSpace(message) || message!.StartsWith(SelfLogPrefix, StringComparison.Ordinal))
         {
             return true;
@@ -95,12 +100,51 @@ public static class ErrorStore
             {
                 existing.Count++;
                 existing.LastSeenUtc = DateTime.UtcNow;
+                existing.RecordHit(nowUtcTicks, 1);
                 _version++;
                 return true;
             }
         }
 
         return false;
+    }
+
+    public static void GetLiveSummary(out int unmutedErrors, out int unmutedWarnings, out bool hasActiveSpam)
+    {
+        GetLiveSummaryAt(DateTime.UtcNow.Ticks, out unmutedErrors, out unmutedWarnings, out hasActiveSpam);
+    }
+
+    internal static void GetLiveSummaryAt(long nowUtcTicks, out int unmutedErrors, out int unmutedWarnings, out bool hasActiveSpam)
+    {
+        unmutedErrors = 0;
+        unmutedWarnings = 0;
+        hasActiveSpam = false;
+
+        lock (Sync)
+        {
+            for (var i = 0; i < Entries.Count; i++)
+            {
+                var entry = Entries[i];
+                if (MuteRegistry.IsMuted(entry))
+                {
+                    continue;
+                }
+
+                if (entry.Severity == ErrorSeverity.Error)
+                {
+                    unmutedErrors++;
+                }
+                else if (entry.Severity == ErrorSeverity.Warning)
+                {
+                    unmutedWarnings++;
+                }
+
+                if (!hasActiveSpam && entry.IsActiveSpam(nowUtcTicks))
+                {
+                    hasActiveSpam = true;
+                }
+            }
+        }
     }
 
     internal static bool TryConsumeTraceBudget(long nowUtcTicks)
@@ -143,7 +187,8 @@ public static class ErrorStore
         bool traceThrottled,
         string? sourceFile,
         string? sourceXPath,
-        Action<CapturedError>? attributeAction)
+        Action<CapturedError>? attributeAction,
+        long? nowUtcTicks = null)
     {
         if (string.IsNullOrWhiteSpace(message))
         {
@@ -156,6 +201,7 @@ public static class ErrorStore
         }
 
         var countToAdd = Math.Max(1, initialCount);
+        var hitTicks = nowUtcTicks ?? DateTime.UtcNow.Ticks;
         var key = BuildKey(severity, message);
 
         lock (Sync)
@@ -174,6 +220,7 @@ public static class ErrorStore
                 {
                     existing.Count += countToAdd;
                     existing.LastSeenUtc = DateTime.UtcNow;
+                    existing.RecordHit(hitTicks, countToAdd);
                     _version++;
                 }
 
@@ -211,6 +258,11 @@ public static class ErrorStore
             SourceXPath = sourceXPath ?? string.Empty
         };
 
+        if (!isBackfill)
+        {
+            entry.RecordHit(hitTicks, countToAdd);
+        }
+
         if (attributeAction != null)
         {
             attributeAction(entry);
@@ -237,6 +289,7 @@ public static class ErrorStore
                 {
                     existing.Count += countToAdd;
                     existing.LastSeenUtc = DateTime.UtcNow;
+                    existing.RecordHit(hitTicks, countToAdd);
                     _version++;
                 }
 

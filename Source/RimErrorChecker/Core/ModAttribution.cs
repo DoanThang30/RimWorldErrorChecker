@@ -522,6 +522,19 @@ public static class ModAttribution
 #endif
     }
 
+    internal static (string PackageId, string ModName) ResolvePatchOwner(Patch patch)
+    {
+        var cache = GetCache();
+        var mod = ResolvePatchMod(patch, cache);
+        if (mod != null)
+        {
+            return (mod.PackageIdPlayerFacing, mod.Name);
+        }
+
+        var fallback = string.IsNullOrWhiteSpace(patch.owner) ? "unknown" : patch.owner;
+        return (fallback, fallback);
+    }
+
     private static ModContentPack? ResolvePatchMod(Patch patch, CacheSnapshot cache)
     {
         try

@@ -32,9 +32,10 @@ public sealed class RimErrorCheckerMod : Mod
 
         listing.Label($"Captured Errors: {ErrorStore.ErrorCount}");
         listing.Label($"Captured Warnings: {ErrorStore.WarningCount}");
+        listing.Label($"Muted: {MuteRegistry.MutedModCount} mods, {MuteRegistry.MutedErrorCount} errors");
         listing.Gap(10f);
 
-        listing.CheckboxLabeled("Show mini-HUD on Main Menu", ref Settings.ShowHudOnMainMenu, "Appears only when errors exist (or warnings if enabled below). Works with Dev Mode OFF.");
+        listing.CheckboxLabeled("Show mini-HUD on Main Menu", ref Settings.ShowHudOnMainMenu, "Appears only when unmuted errors exist (or warnings if enabled below). Works with Dev Mode OFF.");
         listing.CheckboxLabeled("Show mini-HUD in-game", ref Settings.ShowHudInGame, "Draggable compact badge during gameplay. Left-click to open, right-click or × to dismiss.");
         listing.CheckboxLabeled("Show mini-HUD for yellow warnings too", ref Settings.ShowHudForWarnings, "Off by default (red errors only).");
         listing.CheckboxLabeled("Auto-open Error Checker on startup errors", ref Settings.AutoOpenOnStartupErrors, "Off by default to stay non-intrusive.");
@@ -44,6 +45,13 @@ public sealed class RimErrorCheckerMod : Mod
         if (listing.ButtonText("Reset HUD Position"))
         {
             Settings.ResetHudPosition();
+            ErrorHudOverlay.ResetDismiss();
+        }
+
+        if (listing.ButtonText("Clear All Muted"))
+        {
+            MuteRegistry.ClearAll();
+            Settings.Write();
             ErrorHudOverlay.ResetDismiss();
         }
 

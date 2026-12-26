@@ -14,16 +14,22 @@ public static class ErrorHudOverlay
     private const float DefaultRightMargin = 16f;
     private const float DefaultTopMargin = 16f;
     private const float DragThresholdSq = 25f;
+    private const float RefreshIntervalSeconds = 0.5f;
 
     private static readonly Color BgErrorColor = new(0.24f, 0.08f, 0.08f, 0.90f);
     private static readonly Color BorderErrorColor = new(0.95f, 0.36f, 0.36f, 0.95f);
     private static readonly Color BgWarnColor = new(0.24f, 0.20f, 0.07f, 0.90f);
     private static readonly Color BorderWarnColor = new(0.95f, 0.78f, 0.28f, 0.95f);
+    private static readonly Color BgSpamColor = new(0.35f, 0.05f, 0.05f, 0.95f);
+    private static readonly Color BorderSpamColor = new(1f, 0.45f, 0.15f, 1f);
 
     private static int _cachedVersion = -1;
+    private static int _cachedMuteVersion = -1;
     private static bool _cachedShowWarnings;
+    private static float _nextRefreshTime;
     private static int _cachedErrors;
     private static int _cachedWarnings;
+    private static bool _cachedHasSpam;
     private static string _cachedLabel = string.Empty;
     private static float _cachedPillWidth = 110f;
 
@@ -77,9 +83,17 @@ public static class ErrorHudOverlay
             }
 
             var version = ErrorStore.Version;
-            if (version != _cachedVersion || settings.ShowHudForWarnings != _cachedShowWarnings)
+            var muteVersion = MuteRegistry.Version;
+            var now = Time.realtimeSinceStartup;
+            var needsRefresh =
+                version != _cachedVersion ||
+                muteVersion != _cachedMuteVersion ||
+                settings.ShowHudForWarnings != _cachedShowWarnings ||
+                (_cachedHasSpam && now >= _nextRefreshTime);
+
+            if (needsRefresh)
             {
-                RefreshCache(version, settings.ShowHudForWarnings);
+                RefreshCache(version, muteVersion, settings.ShowHudForWarnings, now);
             }
 
             if (_cachedErrors == 0 && (!settings.ShowHudForWarnings || _cachedWarnings == 0))
@@ -123,29 +137,36 @@ public static class ErrorHudOverlay
         }
     }
 
-    private static void RefreshCache(int version, bool showWarnings)
+    private static void RefreshCache(int version, int muteVersion, bool showWarnings, float now)
     {
         _cachedVersion = version;
+        _cachedMuteVersion = muteVersion;
         _cachedShowWarnings = showWarnings;
-        _cachedErrors = ErrorStore.ErrorCount;
-        _cachedWarnings = ErrorStore.WarningCount;
+        _nextRefreshTime = now + RefreshIntervalSeconds;
 
+        ErrorStore.GetLiveSummary(out _cachedErrors, out _cachedWarnings, out _cachedHasSpam);
+
+        string baseLabel;
         if (_cachedErrors > 0 && showWarnings && _cachedWarnings > 0)
         {
-            _cachedLabel = $"! {_cachedErrors}E  {_cachedWarnings}W";
+            baseLabel = $"! {_cachedErrors}E  {_cachedWarnings}W";
         }
         else if (_cachedErrors > 0)
         {
-            _cachedLabel = _cachedErrors == 1 ? "! 1 Error" : $"! {_cachedErrors} Errors";
+            baseLabel = _cachedErrors == 1 ? "! 1 Error" : $"! {_cachedErrors} Errors";
         }
         else if (showWarnings && _cachedWarnings > 0)
         {
-            _cachedLabel = _cachedWarnings == 1 ? "! 1 Warning" : $"! {_cachedWarnings} Warnings";
+            baseLabel = _cachedWarnings == 1 ? "! 1 Warning" : $"! {_cachedWarnings} Warnings";
         }
         else
         {
-            _cachedLabel = string.Empty;
+            baseLabel = string.Empty;
         }
+
+        _cachedLabel = !string.IsNullOrEmpty(baseLabel) && _cachedHasSpam
+            ? $"{baseLabel} [SPAM]"
+            : baseLabel;
 
         if (!string.IsNullOrEmpty(_cachedLabel))
         {
@@ -222,9 +243,23 @@ public static class ErrorHudOverlay
 
     private static void DrawPill(Rect pillRect, Rect closeRect)
     {
-        var hasErrors = _cachedErrors > 0;
-        var bg = hasErrors ? BgErrorColor : BgWarnColor;
-        var border = hasErrors ? BorderErrorColor : BorderWarnColor;
+        Color bg;
+        Color border;
+        if (_cachedHasSpam)
+        {
+            bg = BgSpamColor;
+            border = BorderSpamColor;
+        }
+        else if (_cachedErrors > 0)
+        {
+            bg = BgErrorColor;
+            border = BorderErrorColor;
+        }
+        else
+        {
+            bg = BgWarnColor;
+            border = BorderWarnColor;
+        }
 
         var oldFont = Text.Font;
         var oldAnchor = Text.Anchor;
