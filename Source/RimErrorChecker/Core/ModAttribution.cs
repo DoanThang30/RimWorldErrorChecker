@@ -23,7 +23,42 @@ public static class ModAttribution
         new(@"Config error in ([A-Za-z0-9_\-]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
         new(@"Could not resolve cross-reference[^:\r\n]*named\s+([A-Za-z0-9_\-]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
         new(@"defName\s*[:=]\s*'?""?([A-Za-z0-9_\-]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
-        new(@"Duplicate defName[^:\r\n]*:\s*([A-Za-z0-9_\-]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase)
+        new(@"Duplicate defName[^:\r\n]*:\s*([A-Za-z0-9_\-]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        new(@"resolving references for def\s+([A-Za-z0-9_\-]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase)
+    };
+
+    private static readonly Regex ExplicitModPackageIdRegex =
+        new(@"^Mod\s+([A-Za-z0-9_.\-]+)\s+has\s+multiple\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex MissingTypeRegex =
+        new(@"Could not find (?:type|class)(?: named)?\s+([A-Za-z_][A-Za-z0-9_.+]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly string[] InfrastructureTypePrefixes =
+    {
+        "Verse.Log",
+        "Verse.PlayDataLoader",
+        "Verse.LoadedModManager",
+        "Verse.DirectXmlToObjectNew",
+        "Verse.DirectXmlLoader",
+        "Verse.DirectXmlCrossRefLoader",
+        "Verse.DefDatabase",
+        "Verse.LongEventHandler",
+        "Verse.Root",
+        "Verse.GenThreading",
+        "Verse.GenGeneric",
+        "Verse.ParseHelper"
+    };
+
+    private static readonly HashSet<string> BuiltInNamespaces = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Verse", "RimWorld", "System", "UnityEngine", "HarmonyLib", "LudeonTK"
+    };
+
+    private static readonly HashSet<string> GenericTypeTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "RimWorld", "Vanilla", "Expanded", "Framework", "Library", "Patch", "Patches",
+        "Comps", "CoreLib", "Tools", "Utils", "Common", "Shared", "Assets", "Models",
+        "Harmony", "Verse", "System", "Unity"
     };
 
     private static CacheSnapshot? _cache;
@@ -32,6 +67,7 @@ public static class ModAttribution
     {
         public Dictionary<Assembly, ModContentPack> ByAssembly { get; } = new();
         public Dictionary<string, ModContentPack> ByAssemblyName { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, ModContentPack> ByRootNamespace { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, ModContentPack> ByPackageId { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, ModContentPack> ByDefName { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<ModContentPack> NonOfficialMods { get; } = new();
@@ -134,6 +170,109 @@ public static class ModAttribution
         return false;
     }
 
+    internal static bool IsInfrastructureMethod(string? declaringTypeFullName, string? methodName)
+    {
+        if (string.IsNullOrWhiteSpace(declaringTypeFullName))
+        {
+            return true;
+        }
+
+        var typeName = declaringTypeFullName!;
+        if (typeName.StartsWith("System.", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        for (var i = 0; i < InfrastructureTypePrefixes.Length; i++)
+        {
+            var prefix = InfrastructureTypePrefixes[i];
+            if (string.Equals(typeName, prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (typeName.Length > prefix.Length &&
+                typeName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var sep = typeName[prefix.Length];
+                if (sep == '+' || sep == '`' || sep == '.')
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static string? ExtractExplicitModPackageId(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return null;
+        }
+
+        var match = ExplicitModPackageIdRegex.Match(message!);
+        return match.Success && match.Groups.Count >= 2 ? match.Groups[1].Value : null;
+    }
+
+    internal static string? ExtractMissingTypeName(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return null;
+        }
+
+        var match = MissingTypeRegex.Match(message!);
+        return match.Success && match.Groups.Count >= 2 ? match.Groups[1].Value : null;
+    }
+
+    internal static string? ExtractRootNamespace(string? fullTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(fullTypeName))
+        {
+            return null;
+        }
+
+        var text = fullTypeName!.Trim();
+        var plusIdx = text.IndexOf('+');
+        if (plusIdx >= 0)
+        {
+            text = text.Substring(0, plusIdx);
+        }
+
+        var dotIdx = text.IndexOf('.');
+        var root = dotIdx >= 0 ? text.Substring(0, dotIdx) : text;
+        if (root.Length < 4 || BuiltInNamespaces.Contains(root))
+        {
+            return null;
+        }
+
+        return root;
+    }
+
+    internal static List<string> ExtractMeaningfulTypeTokens(string? rootNamespace)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrWhiteSpace(rootNamespace))
+        {
+            return results;
+        }
+
+        var parts = rootNamespace!.Split(new[] { '_', '-', '.' }, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
+        {
+            if (part.Length >= 5 &&
+                !GenericTypeTokens.Contains(part) &&
+                !results.Contains(part, StringComparer.OrdinalIgnoreCase))
+            {
+                results.Add(part);
+            }
+        }
+
+        return results;
+    }
+
     internal static bool TraceReferencesAssembly(string? stackTrace, string? assemblyName)
     {
         if (string.IsNullOrEmpty(stackTrace) || string.IsNullOrEmpty(assemblyName) || assemblyName!.Length < 4)
@@ -141,15 +280,87 @@ public static class ModAttribution
             return false;
         }
 
-        return stackTrace.ContainsIgnoreCase($"{assemblyName}.") ||
-               stackTrace.ContainsIgnoreCase($"in {assemblyName}");
+        var trace = stackTrace!;
+        var asm = assemblyName;
+
+        // Pattern A: <assemblyName>. with non-identifier, non-dot boundary before it.
+        var dotToken = asm + ".";
+        var idx = 0;
+        while ((idx = trace.IndexOf(dotToken, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            if (idx == 0 || !IsIdentOrDot(trace[idx - 1]))
+            {
+                return true;
+            }
+
+            idx += dotToken.Length;
+        }
+
+        // Pattern B: "in <assemblyName>" with word boundaries (avoids "in System.Private.CoreLib.dll").
+        var inToken = "in " + asm;
+        idx = 0;
+        while ((idx = trace.IndexOf(inToken, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var leftOk = idx == 0 || !char.IsLetterOrDigit(trace[idx - 1]);
+            var afterIdx = idx + inToken.Length;
+            var rightOk = afterIdx == trace.Length || !(char.IsLetterOrDigit(trace[afterIdx]) || trace[afterIdx] == '_');
+            if (leftOk && rightOk)
+            {
+                return true;
+            }
+
+            idx += inToken.Length;
+        }
+
+        // Pattern C: dynamic XML serializer frames (e.g. ParseAndSetListField_AriandelLibrary_AnimFw_Core_AnimFacingKey).
+        if (trace.ContainsIgnoreCase($"Field_{asm}_") || trace.ContainsIgnoreCase($"Def_{asm}_"))
+        {
+            return true;
+        }
+
+        return false;
     }
+
+    private static bool IsIdentOrDot(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '.';
 
     public static ModContentPack? Attribute(CapturedError error, StackTrace? liveTrace, ModContentPack? xmlMod = null)
     {
         var cache = GetCache();
         ModContentPack? blamedMod = null;
         var conflictingOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Pre-Tier 0: Explicit packageId stated directly by RimWorld (e.g. "Mod <pkg> has multiple ...").
+        var explicitPkg = ExtractExplicitModPackageId(error.Message);
+        if (explicitPkg != null &&
+            cache.ByPackageId.TryGetValue(explicitPkg, out var explicitMod) &&
+            !IsIgnoredMod(explicitMod))
+        {
+            ApplyBlame(
+                error,
+                explicitMod,
+                BlameConfidence.High,
+                $"Message explicitly names mod '{explicitMod.PackageIdPlayerFacing}'");
+            return explicitMod;
+        }
+
+        // Pre-Tier 0: Missing C# type during Def load (not inside a PatchOperation directly blaming the patcher).
+        if (string.IsNullOrEmpty(error.SourceXPath))
+        {
+            var missingType = ExtractMissingTypeName(error.Message);
+            if (missingType != null)
+            {
+                var typeMod = FindModByMissingType(missingType, cache, out var matchedHint);
+                if (typeMod != null && !IsIgnoredMod(typeMod))
+                {
+                    ApplyBlame(
+                        error,
+                        typeMod,
+                        BlameConfidence.High,
+                        $"Missing type '{missingType}' matches mod '{typeMod.PackageIdPlayerFacing}' ({matchedHint})");
+                    return typeMod;
+                }
+            }
+        }
 
         // Tier 0: Active XML / PatchOperation load context.
         var activeXmlMod = xmlMod;
@@ -222,16 +433,19 @@ public static class ModAttribution
                         }
                     }
 
-                    // Tier 2: Check Harmony patches on the original method (and record multi-mod conflicts).
+                    // Tier 2: Check Harmony patches on the original method (and record multi-mod conflicts),
+                    // skipping logging/loading infrastructure frames that wrap unrelated mod errors.
                     MethodBase? origMethod = null;
                     Patches? patchInfo = null;
                     try
                     {
                         origMethod = Harmony.GetOriginalMethodFromStackframe(frame) ?? frameMethod;
-                        if (origMethod != null)
+                        if (origMethod == null || IsInfrastructureMethod(origMethod.DeclaringType?.FullName, origMethod.Name))
                         {
-                            patchInfo = Harmony.GetPatchInfo(origMethod);
+                            continue;
                         }
+
+                        patchInfo = Harmony.GetPatchInfo(origMethod);
                     }
                     catch
                     {
@@ -359,6 +573,18 @@ public static class ModAttribution
             }
         }
 
+        // 3e: Missing C# type fallback (e.g., when SourceXPath was set or backfilled).
+        var fallbackMissingType = ExtractMissingTypeName(error.Message);
+        if (fallbackMissingType != null)
+        {
+            var typeMod = FindModByMissingType(fallbackMissingType, cache, out var matchedHint);
+            if (typeMod != null && !IsIgnoredMod(typeMod))
+            {
+                ApplyBlame(error, typeMod, BlameConfidence.Medium, $"Missing type '{fallbackMissingType}' matches mod '{typeMod.PackageIdPlayerFacing}' ({matchedHint})");
+                return typeMod;
+            }
+        }
+
         // Tier 4: Fallback.
         if (searchText.ContainsOrdinal("Verse.") || searchText.ContainsOrdinal("RimWorld."))
         {
@@ -470,6 +696,16 @@ public static class ModAttribution
                             {
                                 snapshot.ByAssemblyName[asmName] = mod;
                             }
+
+                            if (!string.IsNullOrWhiteSpace(asmName) &&
+                                asmName!.Length >= 4 &&
+                                !BuiltInNamespaces.Contains(asmName) &&
+                                !snapshot.ByRootNamespace.ContainsKey(asmName))
+                            {
+                                snapshot.ByRootNamespace[asmName] = mod;
+                            }
+
+                            IndexAssemblyRootNamespaces(asm, mod, snapshot.ByRootNamespace);
                         }
                     }
                 }
@@ -553,6 +789,101 @@ public static class ModAttribution
         if (!string.IsNullOrWhiteSpace(patch.owner) && cache.ByPackageId.TryGetValue(patch.owner, out var ownerMod))
         {
             return ownerMod;
+        }
+
+        return null;
+    }
+
+    private static void IndexAssemblyRootNamespaces(Assembly asm, ModContentPack mod, Dictionary<string, ModContentPack> byRootNamespace)
+    {
+        Type?[]? types = null;
+        try
+        {
+            types = asm.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            types = ex.Types;
+        }
+        catch
+        {
+            return;
+        }
+
+        if (types == null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < types.Length; i++)
+        {
+            var type = types[i];
+            if (type == null)
+            {
+                continue;
+            }
+
+            var rootNs = ExtractRootNamespace(type.Namespace);
+            if (rootNs != null && !byRootNamespace.ContainsKey(rootNs))
+            {
+                byRootNamespace[rootNs] = mod;
+            }
+        }
+    }
+
+    private static ModContentPack? FindModByMissingType(string missingType, CacheSnapshot cache, out string matchedHint)
+    {
+        matchedHint = string.Empty;
+        var rootNs = ExtractRootNamespace(missingType);
+        if (rootNs == null)
+        {
+            return null;
+        }
+
+        if (cache.ByAssemblyName.TryGetValue(rootNs, out var asmMod) && !IsIgnoredMod(asmMod))
+        {
+            matchedHint = $"assembly '{rootNs}'";
+            return asmMod;
+        }
+
+        if (cache.ByRootNamespace.TryGetValue(rootNs, out var nsMod) && !IsIgnoredMod(nsMod))
+        {
+            matchedHint = $"namespace '{rootNs}'";
+            return nsMod;
+        }
+
+        // Token fallback for mods whose DLL failed to load (e.g., broken 1.7 assembly).
+        var tokens = ExtractMeaningfulTypeTokens(rootNs);
+        foreach (var token in tokens)
+        {
+            ModContentPack? singleMatch = null;
+            var matchCount = 0;
+
+            foreach (var mod in cache.NonOfficialMods)
+            {
+                if (IsIgnoredMod(mod))
+                {
+                    continue;
+                }
+
+                if ((mod.PackageIdPlayerFacing?.ContainsIgnoreCase(token) ?? false) ||
+                    (mod.Name?.ContainsIgnoreCase(token) ?? false) ||
+                    (mod.FolderName?.ContainsIgnoreCase(token) ?? false))
+                {
+                    singleMatch = mod;
+                    matchCount++;
+                    if (matchCount > 1)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (matchCount == 1 && singleMatch != null)
+            {
+                matchedHint = $"token '{token}'";
+                return singleMatch;
+            }
         }
 
         return null;

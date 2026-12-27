@@ -146,20 +146,28 @@ public static class FixAdvisor
             }
         }
 
-        // 4. Cross-reference / missing type.
-        if (ContainsAny(combined, "Could not resolve cross-reference", "Could not find type", "Could not find class"))
+        // 4a. Missing C# type / class.
+        if (ContainsAny(combined, "Could not find type", "Could not find class"))
         {
             AddUnique(
                 fixes,
-                $"A Def or class reference failed to resolve for '{target}'. Check that all required dependencies are enabled above it, or check if a mod was removed mid-save.");
+                $"A Def or XML patch references a missing C# class for '{target}'. This usually means '{target}' is missing a compatible DLL for this RimWorld version (e.g., 1.7 / .NET 10), failed to load its assembly, or requires a disabled C# framework mod.");
+        }
+
+        // 4b. Unresolved Def cross-reference.
+        if (ContainsAny(combined, "Could not resolve cross-reference"))
+        {
+            AddUnique(
+                fixes,
+                $"A Def reference failed to resolve for '{target}'. Check whether an earlier 'Exception loading def' prevented the target Def from loading, verify required dependencies are enabled above it, or check if a mod was removed mid-save.");
         }
 
         // 5. Duplicate Def / XML node.
-        if (ContainsAny(combined, "Duplicate defName", "Duplicate XML node"))
+        if (ContainsAny(combined, "Duplicate defName", "Duplicate XML node", "has multiple "))
         {
             AddUnique(
                 fixes,
-                $"Duplicate definition detected involving '{target}'. Make sure you don't have both a local and Steam Workshop copy enabled, or two mods defining the same defName.");
+                $"Duplicate definition detected involving '{target}'. Make sure you don't have both a local and Steam Workshop copy enabled, overlapping version folders in LoadFolders.xml, or two mods defining the same defName.");
         }
 
         // 6. Common runtime null / index / key exceptions.

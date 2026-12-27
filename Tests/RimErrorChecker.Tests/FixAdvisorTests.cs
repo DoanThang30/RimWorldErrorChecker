@@ -84,4 +84,24 @@ public sealed class FixAdvisorTests
         FixAdvisor.PopulateFixesFromContext(unknown, null);
         Assert.Contains(unknown.SuggestedFixes, f => f.Contains("Copy PackageId"));
     }
+
+    [Fact]
+    public void PopulateFixes_FlagsMissingTypeAndHasMultipleDuplicateDefs()
+    {
+        var missingType = new CapturedError
+        {
+            BlamedPackageId = "rim.job.world.onahole.ext",
+            Message = "Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform"
+        };
+        FixAdvisor.PopulateFixesFromContext(missingType, null);
+        Assert.Contains(missingType.SuggestedFixes, f => f.Contains("missing a compatible DLL") || f.Contains("missing C# class"));
+
+        var duplicateDef = new CapturedError
+        {
+            BlamedPackageId = "Leo.PropsDecor",
+            Message = "Mod Leo.PropsDecor has multiple Verse.BuildableDefs named Prop_ShoeRackWomen. Skipping."
+        };
+        FixAdvisor.PopulateFixesFromContext(duplicateDef, null);
+        Assert.Contains(duplicateDef.SuggestedFixes, f => f.Contains("Duplicate definition detected"));
+    }
 }

@@ -90,9 +90,13 @@ public sealed class ErrorStoreTests
         }
 
         Assert.Equal(ErrorStore.MaxUniqueEntries, ErrorStore.TotalCount);
+        Assert.Equal(15, ErrorStore.DroppedUniqueCount);
         var first = ErrorStore.GetSnapshot()[0];
         Assert.Equal("Patches/Test.xml", first.SourceFile);
         Assert.Equal("Defs/ThingDef", first.SourceXPath);
+
+        ErrorStore.Clear();
+        Assert.Equal(0, ErrorStore.DroppedUniqueCount);
     }
 
     [Fact]

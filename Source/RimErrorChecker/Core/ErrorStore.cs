@@ -9,7 +9,7 @@ namespace RimErrorChecker.Core;
 
 public static class ErrorStore
 {
-    internal const int MaxUniqueEntries = 2000;
+    internal const int MaxUniqueEntries = 5000;
     internal const int MaxTracesPerSecond = 20;
     private const string SelfLogPrefix = "[RimErrorChecker]";
 
@@ -18,8 +18,20 @@ public static class ErrorStore
     private static readonly Dictionary<string, CapturedError> ByKey = new(StringComparer.Ordinal);
 
     private static int _version;
+    private static int _droppedUniqueCount;
     private static long _traceWindowStartTicks;
     private static int _tracesInWindow;
+
+    public static int DroppedUniqueCount
+    {
+        get
+        {
+            lock (Sync)
+            {
+                return _droppedUniqueCount;
+            }
+        }
+    }
 
     public static int Version
     {
@@ -250,6 +262,12 @@ public static class ErrorStore
 
             if (Entries.Count >= MaxUniqueEntries)
             {
+                if (_droppedUniqueCount == 0)
+                {
+                    _version++;
+                }
+
+                _droppedUniqueCount++;
                 return;
             }
         }
@@ -309,6 +327,12 @@ public static class ErrorStore
 
             if (Entries.Count >= MaxUniqueEntries)
             {
+                if (_droppedUniqueCount == 0)
+                {
+                    _version++;
+                }
+
+                _droppedUniqueCount++;
                 return;
             }
 
@@ -432,6 +456,7 @@ public static class ErrorStore
         {
             Entries.Clear();
             ByKey.Clear();
+            _droppedUniqueCount = 0;
             _version++;
         }
     }

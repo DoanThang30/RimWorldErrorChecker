@@ -1,4 +1,5 @@
 using RimErrorChecker.Core;
+using RimErrorChecker.Models;
 using Xunit;
 
 namespace RimErrorChecker.Tests;
@@ -28,5 +29,65 @@ public sealed class ReportExporterTests
             Assert.DoesNotContain("/", name);
             Assert.DoesNotContain("\\", name);
         }
+    }
+
+    [Fact]
+    public void BuildErrorReport_SummarizesRootCausesOrdersModsFirstDedupsTracesAndNotesDrops()
+    {
+        const string sharedTrace = "at Verse.DirectXmlToObjectNew.DefFromNodeNew()";
+        var items = new List<CapturedError>
+        {
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "Ludeon.RimWorld",
+                BlamedModName = "Core / Unattributed",
+                Message = "Could not resolve cross-reference to Verse.ThingDef named Human",
+                Count = 50,
+                StackTrace = sharedTrace
+            },
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "unknown",
+                BlamedModName = "Unknown",
+                Message = "Config error in Blindhealer: no race",
+                Count = 2
+            },
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "rim.job.world.onahole.ext",
+                BlamedModName = "Onahole Ext",
+                Message = "Exception loading def: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform",
+                Count = 4,
+                StackTrace = sharedTrace
+            },
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "Leo.PropsDecor",
+                BlamedModName = "Props Decor",
+                Message = "Mod Leo.PropsDecor has multiple Verse.BuildableDefs named Prop_Chair. Skipping.",
+                Count = 1,
+                StackTrace = sharedTrace
+            }
+        };
+
+        var report = ReportBuilder.BuildErrorReport(items, droppedUniqueCount: 12);
+
+        Assert.Contains("12 additional unique entries were dropped", report);
+        Assert.Contains("## Likely Root Causes", report);
+        Assert.Contains("RJW_Onahole.Comps.CompProperties_PawnTransform", report);
+        Assert.Contains("**Duplicate Defs** in `Leo.PropsDecor`", report);
+        Assert.Contains("**Cascading secondary symptoms**", report);
+
+        var modIdx = report.IndexOf("## Onahole Ext", StringComparison.Ordinal);
+        var coreIdx = report.IndexOf("## Core / Unattributed", StringComparison.Ordinal);
+        var unknownIdx = report.IndexOf("## Unknown", StringComparison.Ordinal);
+        Assert.True(modIdx >= 0 && coreIdx > modIdx && unknownIdx > coreIdx);
+
+        Assert.Contains("Stack trace (`Trace #1`):", report);
+        Assert.Contains("Stack trace: same as `Trace #1`", report);
     }
 }

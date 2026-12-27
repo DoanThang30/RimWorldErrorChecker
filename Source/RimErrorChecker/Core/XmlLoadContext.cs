@@ -186,6 +186,38 @@ internal static class DirectXmlLoaderDefFromNodePatch
     }
 }
 
+[HarmonyPatch(typeof(DirectXmlToObjectNew), nameof(DirectXmlToObjectNew.DefFromNodeNew))]
+internal static class DirectXmlToObjectNewDefFromNodeNewPatch
+{
+    [HarmonyPrefix]
+    public static void Prefix(LoadableXmlAsset? loadingAsset, out XmlLoadContext.Snapshot __state)
+    {
+        try
+        {
+            __state = XmlLoadContext.Push(loadingAsset?.mod, loadingAsset?.FullFilePath);
+        }
+        catch
+        {
+            __state = default;
+        }
+    }
+
+    [HarmonyFinalizer]
+    public static Exception? Finalizer(Exception? __exception, XmlLoadContext.Snapshot __state)
+    {
+        try
+        {
+            XmlLoadContext.Restore(__state);
+        }
+        catch
+        {
+            // Never disrupt RimWorld Def loading.
+        }
+
+        return __exception;
+    }
+}
+
 [HarmonyPatch(typeof(PatchOperation), nameof(PatchOperation.Apply))]
 internal static class PatchOperationApplyPatch
 {

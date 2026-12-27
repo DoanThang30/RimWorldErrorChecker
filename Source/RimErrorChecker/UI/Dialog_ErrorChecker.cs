@@ -1218,20 +1218,8 @@ public sealed class Dialog_ErrorChecker : Window
         GUI.color = Color.white;
     }
 
-    private static string FormatSourceLine(CapturedError entry)
-    {
-        if (!string.IsNullOrEmpty(entry.SourceFile) && !string.IsNullOrEmpty(entry.SourceXPath))
-        {
-            return $"XML Source: {entry.SourceFile}  |  XPath: {entry.SourceXPath}";
-        }
-
-        if (!string.IsNullOrEmpty(entry.SourceFile))
-        {
-            return $"XML Source: {entry.SourceFile}";
-        }
-
-        return $"XPath: {entry.SourceXPath}";
-    }
+    private static string FormatSourceLine(CapturedError entry) =>
+        ReportBuilder.FormatSourceLine(entry);
 
     private static List<ModGroupSummary> BuildModGroups(List<CapturedError> items)
     {
@@ -1251,7 +1239,8 @@ public sealed class Dialog_ErrorChecker : Window
                     Warnings = g.Count(e => e.Severity == ErrorSeverity.Warning)
                 };
             })
-            .OrderByDescending(g => g.Errors)
+            .OrderBy(g => ReportBuilder.FallbackSortOrder(g.PackageId))
+            .ThenByDescending(g => g.Errors)
             .ThenByDescending(g => g.Warnings)
             .ThenBy(g => g.ModName, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1291,110 +1280,15 @@ public sealed class Dialog_ErrorChecker : Window
             .ToList();
     }
 
-    private static string BuildMarkdownReport(List<CapturedError> items)
-    {
-        var nowTicks = DateTime.UtcNow.Ticks;
-        var sb = new StringBuilder();
-        sb.AppendLine("# RimErrorChecker Report");
-        sb.AppendLine($"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"Total unique entries: {items.Count}");
-        sb.AppendLine();
+    private static string BuildMarkdownReport(List<CapturedError> items) =>
+        ReportBuilder.BuildErrorReport(items, ErrorStore.DroppedUniqueCount);
 
-        var grouped = items
-            .GroupBy(e => e.BlamedPackageId, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(g => g.Count(e => e.Severity == ErrorSeverity.Error))
-            .ThenByDescending(g => g.Count());
+    private static string BuildSingleErrorReport(CapturedError entry, long nowTicks) =>
+        ReportBuilder.BuildSingleErrorReport(entry, nowTicks);
 
-        foreach (var group in grouped)
-        {
-            var sample = group.First();
-            sb.AppendLine($"## {sample.BlamedModName} (`{sample.BlamedPackageId}`)");
-            sb.AppendLine();
+    private static string BuildConflictsMarkdownReport(List<HarmonyConflictInfo> conflicts) =>
+        ReportBuilder.BuildConflictsReport(conflicts);
 
-            foreach (var entry in group.OrderByDescending(e => e.Severity == ErrorSeverity.Error).ThenByDescending(e => e.Count))
-            {
-                AppendEntry(sb, entry, nowTicks);
-            }
-        }
-
-        return sb.ToString();
-    }
-
-    private static string BuildSingleErrorReport(CapturedError entry, long nowTicks)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"### {entry.BlamedModName} (`{entry.BlamedPackageId}`)");
-        AppendEntry(sb, entry, nowTicks);
-        return sb.ToString();
-    }
-
-    private static void AppendEntry(StringBuilder sb, CapturedError entry, long nowTicks)
-    {
-        var sev = entry.Severity == ErrorSeverity.Error ? "ERROR" : "WARN";
-        var activeRate = entry.GetActiveRate(nowTicks);
-        var rateNote = activeRate >= CapturedError.ActiveSpamThreshold
-            ? $" [SPAM {Mathf.RoundToInt(activeRate)}/s]"
-            : (entry.PeakHitsPerSecond >= CapturedError.ActiveSpamThreshold
-                ? $" [peak {Mathf.RoundToInt(entry.PeakHitsPerSecond)}/s]"
-                : string.Empty);
-
-        sb.AppendLine($"- **[{sev}]** (x{entry.Count}){rateNote} — {entry.Message}");
-        sb.AppendLine($"  - Blame (`{entry.Confidence}`): {entry.BlameReason}");
-
-        if (!string.IsNullOrEmpty(entry.SourceFile) || !string.IsNullOrEmpty(entry.SourceXPath))
-        {
-            sb.AppendLine($"  - {FormatSourceLine(entry)}");
-        }
-
-        if (entry.ConflictingHarmonyMods.Count >= 2)
-        {
-            sb.AppendLine($"  - Harmony conflict candidates: {string.Join(", ", entry.ConflictingHarmonyMods)}");
-        }
-
-        if (entry.SuggestedFixes.Count > 0)
-        {
-            sb.AppendLine("  - Potential fixes:");
-            foreach (var fix in entry.SuggestedFixes)
-            {
-                sb.AppendLine($"    - {fix}");
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(entry.StackTrace))
-        {
-            sb.AppendLine("  - Stack trace:");
-            sb.AppendLine("    ```");
-            sb.AppendLine(entry.StackTrace.Trim());
-            sb.AppendLine("    ```");
-        }
-
-        sb.AppendLine();
-    }
-
-    private static string BuildConflictsMarkdownReport(List<HarmonyConflictInfo> conflicts)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("# RimErrorChecker Harmony Conflicts Report");
-        sb.AppendLine($"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"Total multi-mod patched methods: {conflicts.Count}");
-        sb.AppendLine();
-
-        foreach (var c in conflicts)
-        {
-            AppendConflict(sb, c);
-        }
-
-        return sb.ToString();
-    }
-
-    private static void AppendConflict(StringBuilder sb, HarmonyConflictInfo conflict)
-    {
-        sb.AppendLine($"- **[{conflict.Risk.ToString().ToUpperInvariant()}]** `{conflict.TargetMethod}` ({conflict.DistinctModIds.Count} mods)");
-        foreach (var p in conflict.Patches)
-        {
-            sb.AppendLine($"  - `[{p.PatchKind}]` {p.ModName} (`{p.PackageId}`) — `{p.PatchMethodName}` (priority `{p.Priority}`)");
-        }
-
-        sb.AppendLine();
-    }
+    private static void AppendConflict(StringBuilder sb, HarmonyConflictInfo conflict) =>
+        ReportBuilder.AppendConflict(sb, conflict);
 }
