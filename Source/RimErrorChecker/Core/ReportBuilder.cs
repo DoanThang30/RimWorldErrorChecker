@@ -157,6 +157,7 @@ public static class ReportBuilder
             var e = items[i];
             var msg = e.Message ?? string.Empty;
             var combined = string.IsNullOrEmpty(e.StackTrace) ? msg : $"{msg}\n{e.StackTrace}";
+            var affected = Math.Max(1, e.UniqueVariantCount);
 
             var missingType = ModAttribution.ExtractMissingTypeName(msg);
             if (!string.IsNullOrEmpty(missingType))
@@ -166,11 +167,11 @@ public static class ReportBuilder
                     var pkg = IsFallbackBucket(cur.BlamedPkg) && !IsFallbackBucket(e.BlamedPackageId)
                         ? e.BlamedPackageId
                         : cur.BlamedPkg;
-                    missingTypes[missingType!] = (pkg, cur.Unique + 1, cur.Hits + e.Count);
+                    missingTypes[missingType!] = (pkg, cur.Unique + affected, cur.Hits + e.Count);
                 }
                 else
                 {
-                    missingTypes[missingType!] = (e.BlamedPackageId, 1, e.Count);
+                    missingTypes[missingType!] = (e.BlamedPackageId, affected, e.Count);
                 }
             }
 
@@ -181,11 +182,11 @@ public static class ReportBuilder
             {
                 if (binaryMismatches.TryGetValue(e.BlamedPackageId, out var cur))
                 {
-                    binaryMismatches[e.BlamedPackageId] = (cur.Unique + 1, cur.Hits + e.Count);
+                    binaryMismatches[e.BlamedPackageId] = (cur.Unique + affected, cur.Hits + e.Count);
                 }
                 else
                 {
-                    binaryMismatches[e.BlamedPackageId] = (1, e.Count);
+                    binaryMismatches[e.BlamedPackageId] = (affected, e.Count);
                 }
             }
 
@@ -193,7 +194,7 @@ public static class ReportBuilder
                 msg.ContainsIgnoreCase("Duplicate defName") ||
                 msg.ContainsIgnoreCase("Duplicate XML node"))
             {
-                duplicateDefs[e.BlamedPackageId] = duplicateDefs.TryGetValue(e.BlamedPackageId, out var c) ? c + 1 : 1;
+                duplicateDefs[e.BlamedPackageId] = duplicateDefs.TryGetValue(e.BlamedPackageId, out var c) ? c + affected : affected;
             }
 
             var rate = e.GetActiveRate(nowTicks);
@@ -206,7 +207,7 @@ public static class ReportBuilder
                 msg.ContainsIgnoreCase(": no race") ||
                 msg.ContainsIgnoreCase("has no race"))
             {
-                cascadingUnique++;
+                cascadingUnique += affected;
                 cascadingHits += e.Count;
             }
         }
@@ -270,6 +271,12 @@ public static class ReportBuilder
 
         sb.AppendLine($"- **[{sev}]** (x{entry.Count}){rateNote} — {entry.Message}");
         sb.AppendLine($"  - Blame (`{entry.Confidence}`): {entry.BlameReason}");
+
+        var variantsLine = entry.FormatVariantsLine();
+        if (!string.IsNullOrEmpty(variantsLine))
+        {
+            sb.AppendLine($"  - {variantsLine}");
+        }
 
         if (!string.IsNullOrEmpty(entry.SourceFile) || !string.IsNullOrEmpty(entry.SourceXPath))
         {

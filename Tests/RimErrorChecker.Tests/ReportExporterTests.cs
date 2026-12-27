@@ -90,4 +90,37 @@ public sealed class ReportExporterTests
         Assert.Contains("Stack trace (`Trace #1`):", report);
         Assert.Contains("Stack trace: same as `Trace #1`", report);
     }
+
+    [Fact]
+    public void BuildErrorReport_PrintsAffectedVariantsAndUsesVariantCountsInRootCauses()
+    {
+        var collapsedMissingType = new CapturedError
+        {
+            Severity = ErrorSeverity.Error,
+            BlamedPackageId = "rim.job.world.onahole.ext",
+            BlamedModName = "Onahole Ext",
+            Message = "Exception loading def: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform"
+        };
+        collapsedMissingType.Count = 30;
+        collapsedMissingType.RecordOccurrence("m1", "Races_Animal.xml", "files", 15, isBackfill: true);
+        collapsedMissingType.RecordOccurrence("m2", "Races_Cow.xml", "files", 10, isBackfill: true);
+        collapsedMissingType.RecordOccurrence("m3", "Races_Special.xml", "files", 5, isBackfill: true);
+
+        var collapsedDup = new CapturedError
+        {
+            Severity = ErrorSeverity.Error,
+            BlamedPackageId = "Leo.PropsDecor",
+            BlamedModName = "Props Decor",
+            Message = "Mod Leo.PropsDecor has multiple Verse.BuildableDefs with duplicate defNames (Skipping).",
+            Count = 2
+        };
+        collapsedDup.RecordOccurrence("d1", "Prop_A", "Defs", 1, isBackfill: true);
+        collapsedDup.RecordOccurrence("d2", "Prop_B", "Defs", 1, isBackfill: true);
+
+        var report = ReportBuilder.BuildErrorReport(new[] { collapsedMissingType, collapsedDup });
+
+        Assert.Contains("Affected files (3): Races_Animal.xml, Races_Cow.xml, Races_Special.xml", report);
+        Assert.Contains("broke **3** Def load entries (**30** total hits)", report);
+        Assert.Contains("**Duplicate Defs** in `Leo.PropsDecor` — **2** duplicate Def entries.", report);
+    }
 }

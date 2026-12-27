@@ -65,12 +65,50 @@ public static class ModAttribution
 
     private sealed class CacheSnapshot
     {
+        private readonly object _nsSync = new();
+        private Dictionary<string, ModContentPack>? _byRootNamespace;
+
         public Dictionary<Assembly, ModContentPack> ByAssembly { get; } = new();
         public Dictionary<string, ModContentPack> ByAssemblyName { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public Dictionary<string, ModContentPack> ByRootNamespace { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, ModContentPack> ByPackageId { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, ModContentPack> ByDefName { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<ModContentPack> NonOfficialMods { get; } = new();
+
+        public Dictionary<string, ModContentPack> GetOrBuildRootNamespaces()
+        {
+            if (_byRootNamespace != null)
+            {
+                return _byRootNamespace;
+            }
+
+            lock (_nsSync)
+            {
+                if (_byRootNamespace != null)
+                {
+                    return _byRootNamespace;
+                }
+
+                var map = new Dictionary<string, ModContentPack>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in ByAssembly)
+                {
+                    var asm = kvp.Key;
+                    var mod = kvp.Value;
+                    var asmName = asm.GetName().Name;
+                    if (!string.IsNullOrWhiteSpace(asmName) &&
+                        asmName!.Length >= 4 &&
+                        !BuiltInNamespaces.Contains(asmName) &&
+                        !map.ContainsKey(asmName))
+                    {
+                        map[asmName] = mod;
+                    }
+
+                    IndexAssemblyRootNamespaces(asm, mod, map);
+                }
+
+                _byRootNamespace = map;
+                return map;
+            }
+        }
     }
 
     public static void RebuildCaches()
@@ -170,7 +208,7 @@ public static class ModAttribution
         return false;
     }
 
-    internal static bool IsInfrastructureMethod(string? declaringTypeFullName, string? methodName)
+    internal static bool IsInfrastructureMethod(string? declaringTypeFullName)
     {
         if (string.IsNullOrWhiteSpace(declaringTypeFullName))
         {
@@ -440,7 +478,7 @@ public static class ModAttribution
                     try
                     {
                         origMethod = Harmony.GetOriginalMethodFromStackframe(frame) ?? frameMethod;
-                        if (origMethod == null || IsInfrastructureMethod(origMethod.DeclaringType?.FullName, origMethod.Name))
+                        if (origMethod == null || IsInfrastructureMethod(origMethod.DeclaringType?.FullName))
                         {
                             continue;
                         }
@@ -696,16 +734,6 @@ public static class ModAttribution
                             {
                                 snapshot.ByAssemblyName[asmName] = mod;
                             }
-
-                            if (!string.IsNullOrWhiteSpace(asmName) &&
-                                asmName!.Length >= 4 &&
-                                !BuiltInNamespaces.Contains(asmName) &&
-                                !snapshot.ByRootNamespace.ContainsKey(asmName))
-                            {
-                                snapshot.ByRootNamespace[asmName] = mod;
-                            }
-
-                            IndexAssemblyRootNamespaces(asm, mod, snapshot.ByRootNamespace);
                         }
                     }
                 }
@@ -846,7 +874,7 @@ public static class ModAttribution
             return asmMod;
         }
 
-        if (cache.ByRootNamespace.TryGetValue(rootNs, out var nsMod) && !IsIgnoredMod(nsMod))
+        if (cache.GetOrBuildRootNamespaces().TryGetValue(rootNs, out var nsMod) && !IsIgnoredMod(nsMod))
         {
             matchedHint = $"namespace '{rootNs}'";
             return nsMod;

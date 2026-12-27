@@ -58,18 +58,18 @@ public sealed class ModAttributionTests
     }
 
     [Theory]
-    [InlineData("Verse.Log", "Error", true)]
-    [InlineData("Verse.PlayDataLoader", "DoPlayLoad", true)]
-    [InlineData("Verse.DirectXmlToObjectNew", "DefFromNodeNew", true)]
-    [InlineData("Verse.DirectXmlCrossRefLoader+<>c__DisplayClass16_0", "<ResolveAllWantedCrossReferences>b__0", true)]
-    [InlineData("Verse.DefDatabase`1", "AddAllInMods", true)]
-    [InlineData("System.Threading.Thread", "Start", true)]
-    [InlineData("RimWorld.Pawn_HealthTracker", "MakeDowned", false)]
-    [InlineData("Verse.Pawn", "Tick", false)]
-    [InlineData("MyMod.Patch", "Prefix", false)]
-    public void IsInfrastructureMethod_ClassifiesCorrectly(string typeFullName, string methodName, bool expected)
+    [InlineData("Verse.Log", true)]
+    [InlineData("Verse.PlayDataLoader", true)]
+    [InlineData("Verse.DirectXmlToObjectNew", true)]
+    [InlineData("Verse.DirectXmlCrossRefLoader+<>c__DisplayClass16_0", true)]
+    [InlineData("Verse.DefDatabase`1", true)]
+    [InlineData("System.Threading.Thread", true)]
+    [InlineData("RimWorld.Pawn_HealthTracker", false)]
+    [InlineData("Verse.Pawn", false)]
+    [InlineData("MyMod.Patch", false)]
+    public void IsInfrastructureMethod_ClassifiesCorrectly(string typeFullName, bool expected)
     {
-        Assert.Equal(expected, ModAttribution.IsInfrastructureMethod(typeFullName, methodName));
+        Assert.Equal(expected, ModAttribution.IsInfrastructureMethod(typeFullName));
     }
 
     [Theory]

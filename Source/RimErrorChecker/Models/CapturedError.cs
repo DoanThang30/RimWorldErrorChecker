@@ -22,8 +22,15 @@ public sealed class CapturedError
     private const long WindowTicks = TimeSpan.TicksPerSecond;
     private const long ActiveGraceTicks = TimeSpan.TicksPerSecond * 2;
     public const float ActiveSpamThreshold = 5f;
+    public const int MaxSampleVariants = 10;
+    private const int MaxTrackedVariants = 1000;
 
     private readonly object _rateSync = new();
+    private readonly object _variantSync = new();
+    private HashSet<string>? _seenVariants;
+    private List<string>? _sampleVariants;
+    private Dictionary<string, int>? _rawMessageCounts;
+    private int _uncollapsedCount;
 
     public string Key { get; set; } = string.Empty;
     public ErrorSeverity Severity { get; set; }
@@ -52,6 +59,137 @@ public sealed class CapturedError
 
     public List<string> ConflictingHarmonyMods { get; set; } = new();
     public List<string> SuggestedFixes { get; set; } = new();
+
+    public string VariantNoun { get; private set; } = string.Empty;
+    public int UniqueVariantCount { get; private set; }
+
+    internal int RecordOccurrence(string rawMessage, string? variantLabel, string? variantNoun, int countToAdd, bool isBackfill)
+    {
+        var amount = Math.Max(1, countToAdd);
+        lock (_variantSync)
+        {
+            if (string.IsNullOrWhiteSpace(variantLabel))
+            {
+                if (isBackfill)
+                {
+                    if (amount <= _uncollapsedCount)
+                    {
+                        return 0;
+                    }
+
+                    var delta = amount - _uncollapsedCount;
+                    _uncollapsedCount = amount;
+                    return delta;
+                }
+
+                _uncollapsedCount += amount;
+                return amount;
+            }
+
+            _seenVariants ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _sampleVariants ??= new List<string>();
+            _rawMessageCounts ??= new Dictionary<string, int>(StringComparer.Ordinal);
+
+            if (string.IsNullOrEmpty(VariantNoun) && !string.IsNullOrWhiteSpace(variantNoun))
+            {
+                VariantNoun = variantNoun!;
+            }
+
+            var label = variantLabel!;
+            if (_seenVariants.Count < MaxTrackedVariants && _seenVariants.Add(label))
+            {
+                UniqueVariantCount++;
+                if (_sampleVariants.Count < MaxSampleVariants)
+                {
+                    _sampleVariants.Add(label);
+                }
+            }
+
+            if (isBackfill)
+            {
+                if (_rawMessageCounts.TryGetValue(rawMessage, out var prev))
+                {
+                    if (amount <= prev)
+                    {
+                        return 0;
+                    }
+
+                    _rawMessageCounts[rawMessage] = amount;
+                    return amount - prev;
+                }
+
+                if (_rawMessageCounts.Count < MaxTrackedVariants)
+                {
+                    _rawMessageCounts[rawMessage] = amount;
+                    return amount;
+                }
+
+                // shortcut: backfill stops counting past 1000 distinct raw variants per group; raise cap if RimWorld raises Log.Messages limit
+                return 0;
+            }
+
+            if (_rawMessageCounts.TryGetValue(rawMessage, out var existing))
+            {
+                _rawMessageCounts[rawMessage] = existing + amount;
+            }
+            else if (_rawMessageCounts.Count < MaxTrackedVariants)
+            {
+                _rawMessageCounts[rawMessage] = amount;
+            }
+
+            return amount;
+        }
+    }
+
+    public string FormatVariantsLine()
+    {
+        lock (_variantSync)
+        {
+            if (UniqueVariantCount <= 0 || _sampleVariants == null || _sampleVariants.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var noun = string.IsNullOrEmpty(VariantNoun) ? "items" : VariantNoun;
+            var remaining = UniqueVariantCount - _sampleVariants.Count;
+            var remainingSuffix = remaining > 0 ? $" (+{remaining} more)" : string.Empty;
+            return $"Affected {noun} ({UniqueVariantCount}): {string.Join(", ", _sampleVariants)}{remainingSuffix}";
+        }
+    }
+
+    public bool MatchesVariantSearch(string query)
+    {
+        if (string.IsNullOrEmpty(query))
+        {
+            return false;
+        }
+
+        lock (_variantSync)
+        {
+            if (_sampleVariants == null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < _sampleVariants.Count; i++)
+            {
+                if (_sampleVariants[i].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public List<string> GetSampleVariantsSnapshot()
+    {
+        lock (_variantSync)
+        {
+            return _sampleVariants != null ? new List<string>(_sampleVariants) : new List<string>();
+        }
+    }
 
     public void RecordHit(long nowUtcTicks, int hits = 1)
     {

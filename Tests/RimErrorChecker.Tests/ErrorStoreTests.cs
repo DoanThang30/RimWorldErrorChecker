@@ -210,4 +210,156 @@ public sealed class ErrorStoreTests
         Assert.Equal(1, warns);
         Assert.True(hasSpam);
     }
+
+    [Theory]
+    [InlineData(
+        "Exception loading def from file Races_Animal.xml: System.ArgumentException: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform from node <li />",
+        true,
+        "Exception loading def: System.ArgumentException: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform from node <li />",
+        "Races_Animal.xml",
+        "files")]
+    [InlineData(
+        "Mod Leo.PropsDecor has multiple Verse.BuildableDefs named Prop_ShoeRackWomen. Skipping.",
+        true,
+        "Mod Leo.PropsDecor has multiple Verse.BuildableDefs with duplicate defNames (Skipping).",
+        "Prop_ShoeRackWomen",
+        "Defs")]
+    [InlineData(
+        "Could not resolve cross-reference to Verse.ThingDef named Human (wanter=recipeUsers)",
+        true,
+        "Could not resolve cross-reference to Verse.ThingDef (wanter=recipeUsers).",
+        "Human",
+        "Defs")]
+    [InlineData(
+        "Could not resolve cross-reference: No Verse.ThingDef named Megaspider found to give to Verse.RaceProperties Verse.RaceProperties",
+        true,
+        "Could not resolve cross-reference: Missing Verse.ThingDef for Verse.RaceProperties.",
+        "Megaspider",
+        "Defs")]
+    [InlineData(
+        "Config error in Mech_CentipedeBlasterTextures: Mech_CentipedeBlasterTextures has no race",
+        true,
+        "Config error: no race",
+        "Mech_CentipedeBlasterTextures",
+        "Defs")]
+    [InlineData(
+        "Exception in ConfigErrors() of LeatheryStranger: System.NullReferenceException: Object reference not set",
+        true,
+        "Exception in ConfigErrors(): System.NullReferenceException: Object reference not set",
+        "LeatheryStranger",
+        "Defs")]
+    [InlineData(
+        "Error while resolving references for def MapGen_PrisonCellStockpile: System.NullReferenceException: Object reference not set",
+        true,
+        "Error while resolving references for def: System.NullReferenceException: Object reference not set",
+        "MapGen_PrisonCellStockpile",
+        "Defs")]
+    [InlineData(
+        "Parsed 96.25 as int.",
+        true,
+        "Parsed decimal value as int.",
+        "96.25",
+        "values")]
+    [InlineData(
+        "Custom one-off log message",
+        false,
+        "Custom one-off log message",
+        null,
+        null)]
+    public void ErrorPatternNormalizer_HandlesKnownTemplatesAndLeavesOthersRaw(
+        string raw,
+        bool expectedCollapsed,
+        string expectedDisplay,
+        string? expectedVariant,
+        string? expectedNoun)
+    {
+        var norm = ErrorPatternNormalizer.Normalize(raw);
+
+        Assert.Equal(expectedCollapsed, norm.IsCollapsed);
+        Assert.Equal(expectedDisplay, norm.DisplayMessage);
+        Assert.Equal(expectedVariant, norm.VariantLabel);
+        Assert.Equal(expectedNoun, norm.VariantNoun);
+    }
+
+    [Fact]
+    public void PatternCollapsing_GroupsFifteenMissingTypeFilesIntoOneEntryWithSamples()
+    {
+        for (var i = 0; i < 15; i++)
+        {
+            var msg = $"Exception loading def from file Races_{i}.xml: System.ArgumentException: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform";
+            ErrorStore.RecordCore(ErrorSeverity.Error, msg, "trace", null, 1, false, false, null, null, null);
+        }
+
+        Assert.Equal(1, ErrorStore.TotalCount);
+        var entry = ErrorStore.GetSnapshot()[0];
+        Assert.Equal(15, entry.Count);
+        Assert.Equal(15, entry.UniqueVariantCount);
+        Assert.Equal(CapturedError.MaxSampleVariants, entry.GetSampleVariantsSnapshot().Count);
+
+        var variantsLine = entry.FormatVariantsLine();
+        Assert.Contains("Affected files (15):", variantsLine);
+        Assert.Contains("(+5 more)", variantsLine);
+        Assert.True(entry.MatchesVariantSearch("Races_0.xml"));
+        Assert.False(entry.MatchesVariantSearch("DoesNotExist.xml"));
+    }
+
+    [Fact]
+    public void PatternCollapsing_ReconcilesMultiVariantBackfillAndLiveHitsWithoutDoubleCounting()
+    {
+        const string animal = "Exception loading def from file Races_Animal.xml: System.ArgumentException: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform";
+        const string cow = "Exception loading def from file Races_Cow.xml: System.ArgumentException: Could not find type named RJW_Onahole.Comps.CompProperties_PawnTransform";
+
+        ErrorStore.RecordCore(ErrorSeverity.Error, animal, "", null, 23, isBackfill: true, false, null, null, null);
+        ErrorStore.RecordCore(ErrorSeverity.Error, cow, "", null, 13, isBackfill: true, false, null, null, null);
+        Assert.Equal(1, ErrorStore.TotalCount);
+        Assert.Equal(36, ErrorStore.GetSnapshot()[0].Count);
+        Assert.Equal(2, ErrorStore.GetSnapshot()[0].UniqueVariantCount);
+
+        // Exact same backfill does not double-count.
+        ErrorStore.RecordCore(ErrorSeverity.Error, animal, "", null, 23, isBackfill: true, false, null, null, null);
+        ErrorStore.RecordCore(ErrorSeverity.Error, cow, "", null, 13, isBackfill: true, false, null, null, null);
+        Assert.Equal(36, ErrorStore.GetSnapshot()[0].Count);
+
+        // Higher repeat count for one variant adds only the delta (+2).
+        ErrorStore.RecordCore(ErrorSeverity.Error, animal, "", null, 25, isBackfill: true, false, null, null, null);
+        Assert.Equal(38, ErrorStore.GetSnapshot()[0].Count);
+
+        // Live hit followed by backfill with same total count does not double-count.
+        Assert.True(ErrorStore.TryRecordRepeat(ErrorSeverity.Error, animal));
+        Assert.Equal(39, ErrorStore.GetSnapshot()[0].Count);
+        ErrorStore.RecordCore(ErrorSeverity.Error, animal, "", null, 26, isBackfill: true, false, null, null, null);
+        Assert.Equal(39, ErrorStore.GetSnapshot()[0].Count);
+    }
+
+    [Fact]
+    public void PatternCollapsing_PreservesInnerExceptionTraceInStackTrace()
+    {
+        const string multiLine = "Exception loading def from file Races_Animal.xml: System.ArgumentException: Boom\n[Ref 1234]\n   at SomeMod.BadClass.Ctor()";
+        ErrorStore.RecordCore(ErrorSeverity.Error, multiLine, "outer trace", null, 1, false, false, null, null, null);
+
+        var entry = ErrorStore.GetSnapshot()[0];
+        Assert.Equal("Exception loading def: System.ArgumentException: Boom", entry.Message);
+        Assert.Contains("[Ref 1234]", entry.StackTrace);
+        Assert.Contains("outer trace", entry.StackTrace);
+    }
+
+    [Fact]
+    public void PatternCollapsing_BackfillDoesNotDoubleCountPastVariantCap()
+    {
+        for (var i = 0; i < 1005; i++)
+        {
+            var msg = $"Exception loading def from file File_{i}.xml: System.ArgumentException: Missing";
+            ErrorStore.RecordCore(ErrorSeverity.Error, msg, "", null, 1, isBackfill: true, false, null, null, null);
+        }
+
+        Assert.Equal(1000, ErrorStore.GetSnapshot()[0].Count);
+
+        for (var i = 0; i < 1005; i++)
+        {
+            var msg = $"Exception loading def from file File_{i}.xml: System.ArgumentException: Missing";
+            ErrorStore.RecordCore(ErrorSeverity.Error, msg, "", null, 1, isBackfill: true, false, null, null, null);
+        }
+
+        Assert.Equal(1000, ErrorStore.GetSnapshot()[0].Count);
+    }
 }

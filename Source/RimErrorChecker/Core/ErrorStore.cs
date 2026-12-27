@@ -105,15 +105,13 @@ public static class ErrorStore
             return true;
         }
 
-        var key = BuildKey(severity, message);
+        var norm = ErrorPatternNormalizer.Normalize(message!);
+        var key = BuildKey(severity, norm);
         lock (Sync)
         {
             if (ByKey.TryGetValue(key, out var existing))
             {
-                existing.Count++;
-                existing.LastSeenUtc = DateTime.UtcNow;
-                existing.RecordHit(nowUtcTicks, 1);
-                _version++;
+                MergeIntoExisting(existing, message!, norm, 1, isBackfill: false, nowUtcTicks, null, null);
                 return true;
             }
         }
@@ -225,38 +223,14 @@ public static class ErrorStore
 
         var countToAdd = Math.Max(1, initialCount);
         var hitTicks = nowUtcTicks ?? DateTime.UtcNow.Ticks;
-        var key = BuildKey(severity, message);
+        var norm = ErrorPatternNormalizer.Normalize(message!);
+        var key = BuildKey(severity, norm);
 
         lock (Sync)
         {
             if (ByKey.TryGetValue(key, out var existing))
             {
-                if (isBackfill)
-                {
-                    if (countToAdd > existing.Count)
-                    {
-                        existing.Count = countToAdd;
-                        _version++;
-                    }
-                }
-                else
-                {
-                    existing.Count += countToAdd;
-                    existing.LastSeenUtc = DateTime.UtcNow;
-                    existing.RecordHit(hitTicks, countToAdd);
-                    _version++;
-                }
-
-                if (string.IsNullOrEmpty(existing.SourceFile) && !string.IsNullOrEmpty(sourceFile))
-                {
-                    existing.SourceFile = sourceFile!;
-                }
-
-                if (string.IsNullOrEmpty(existing.SourceXPath) && !string.IsNullOrEmpty(sourceXPath))
-                {
-                    existing.SourceXPath = sourceXPath!;
-                }
-
+                MergeIntoExisting(existing, message!, norm, countToAdd, isBackfill, hitTicks, sourceFile, sourceXPath);
                 return;
             }
 
@@ -276,20 +250,37 @@ public static class ErrorStore
             ? existingStackTrace!
             : (liveTrace?.ToString() ?? string.Empty);
 
+        // Collapsed exceptions put their inner exception stack on lines 2+; keep it in StackTrace.
+        if (norm.IsCollapsed)
+        {
+            var lineEnd = message!.IndexOfAny(new[] { '\r', '\n' });
+            if (lineEnd >= 0)
+            {
+                var trailing = message.Substring(lineEnd).Trim();
+                if (trailing.Length > 0 && !stackText.ContainsOrdinal(trailing))
+                {
+                    stackText = string.IsNullOrEmpty(stackText) ? trailing : $"{trailing}\n{stackText}";
+                }
+            }
+        }
+
         var entry = new CapturedError
         {
             Key = key,
             Severity = severity,
-            Message = message,
+            Message = norm.DisplayMessage,
             StackTrace = stackText,
-            Count = countToAdd,
+            Count = 0,
             SourceFile = sourceFile ?? string.Empty,
             SourceXPath = sourceXPath ?? string.Empty
         };
 
-        if (!isBackfill)
+        var initialDelta = entry.RecordOccurrence(message!, norm.VariantLabel, norm.VariantNoun, countToAdd, isBackfill);
+        entry.Count = initialDelta;
+
+        if (!isBackfill && initialDelta > 0)
         {
-            entry.RecordHit(hitTicks, countToAdd);
+            entry.RecordHit(hitTicks, initialDelta);
         }
 
         if (attributeAction != null)
@@ -306,22 +297,7 @@ public static class ErrorStore
         {
             if (ByKey.TryGetValue(key, out var existing))
             {
-                if (isBackfill)
-                {
-                    if (countToAdd > existing.Count)
-                    {
-                        existing.Count = countToAdd;
-                        _version++;
-                    }
-                }
-                else
-                {
-                    existing.Count += countToAdd;
-                    existing.LastSeenUtc = DateTime.UtcNow;
-                    existing.RecordHit(hitTicks, countToAdd);
-                    _version++;
-                }
-
+                MergeIntoExisting(existing, message!, norm, countToAdd, isBackfill, hitTicks, sourceFile, sourceXPath);
                 return;
             }
 
@@ -469,5 +445,40 @@ public static class ErrorStore
         }
     }
 
-    private static string BuildKey(ErrorSeverity severity, string message) => $"{(int)severity}|{message}";
+    private static void MergeIntoExisting(
+        CapturedError existing,
+        string rawMessage,
+        NormalizedErrorPattern norm,
+        int countToAdd,
+        bool isBackfill,
+        long hitTicks,
+        string? sourceFile,
+        string? sourceXPath)
+    {
+        var delta = existing.RecordOccurrence(rawMessage, norm.VariantLabel, norm.VariantNoun, countToAdd, isBackfill);
+        if (delta > 0)
+        {
+            existing.Count += delta;
+            if (!isBackfill)
+            {
+                existing.LastSeenUtc = DateTime.UtcNow;
+                existing.RecordHit(hitTicks, delta);
+            }
+
+            _version++;
+        }
+
+        if (string.IsNullOrEmpty(existing.SourceFile) && !string.IsNullOrEmpty(sourceFile))
+        {
+            existing.SourceFile = sourceFile!;
+        }
+
+        if (string.IsNullOrEmpty(existing.SourceXPath) && !string.IsNullOrEmpty(sourceXPath))
+        {
+            existing.SourceXPath = sourceXPath!;
+        }
+    }
+
+    private static string BuildKey(ErrorSeverity severity, NormalizedErrorPattern norm) =>
+        norm.IsCollapsed ? $"{(int)severity}|P|{norm.GroupKey}" : $"{(int)severity}|{norm.GroupKey}";
 }

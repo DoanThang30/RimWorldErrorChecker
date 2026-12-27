@@ -320,7 +320,8 @@ public sealed class Dialog_ErrorChecker : Window
                 !e.BlamedPackageId.ContainsIgnoreCase(trimmed) &&
                 !e.SourceFile.ContainsIgnoreCase(trimmed) &&
                 !e.SourceXPath.ContainsIgnoreCase(trimmed) &&
-                !e.BlameReason.ContainsIgnoreCase(trimmed))
+                !e.BlameReason.ContainsIgnoreCase(trimmed) &&
+                !e.MatchesVariantSearch(trimmed))
             {
                 continue;
             }
@@ -815,6 +816,12 @@ public sealed class Dialog_ErrorChecker : Window
         var blameLine = $"Blame [{entry.Confidence}]: {entry.BlameReason}";
         h += Text.CalcHeight(blameLine, contentWidth) + 4f;
 
+        var variantsLine = entry.FormatVariantsLine();
+        if (!string.IsNullOrEmpty(variantsLine))
+        {
+            h += Text.CalcHeight(variantsLine, contentWidth) + 4f;
+        }
+
         if (!string.IsNullOrEmpty(entry.SourceFile) || !string.IsNullOrEmpty(entry.SourceXPath))
         {
             h += Text.CalcHeight(FormatSourceLine(entry), contentWidth) + 4f;
@@ -940,6 +947,15 @@ public sealed class Dialog_ErrorChecker : Window
         var blameHeight = Text.CalcHeight(blameLine, w);
         Widgets.Label(new Rect(x, y, w, blameHeight), blameLine);
         y += blameHeight + 4f;
+
+        var variantsLine = entry.FormatVariantsLine();
+        if (!string.IsNullOrEmpty(variantsLine))
+        {
+            GUI.color = SourceColor;
+            var variantsHeight = Text.CalcHeight(variantsLine, w);
+            Widgets.Label(new Rect(x, y, w, variantsHeight), variantsLine);
+            y += variantsHeight + 4f;
+        }
 
         if (!string.IsNullOrEmpty(entry.SourceFile) || !string.IsNullOrEmpty(entry.SourceXPath))
         {
