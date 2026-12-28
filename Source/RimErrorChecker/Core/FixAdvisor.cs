@@ -39,23 +39,57 @@ public static class FixAdvisor
         if (meta != null)
         {
             List<string>? missingDeps = null;
+            List<string>? activeIncompats = null;
+            List<ModContentPack>? activeMods = null;
             try
             {
-                missingDeps = meta.UnsatisfiedDependencies()?
-                    .Where(s => !string.IsNullOrWhiteSpace(s))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                activeMods = LoadedModManager.RunningModsListForReading?.ToList();
+            }
+            catch
+            {
+                // Ignore active mod list lookup failures.
+            }
+
+            try
+            {
+                var loadedIds = new List<string>();
+                var loadedNames = new List<string>();
+                if (activeMods != null)
+                {
+                    foreach (var activeMod in activeMods)
+                    {
+                        if (activeMod == null)
+                        {
+                            continue;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(activeMod.PackageId))
+                        {
+                            loadedIds.Add(activeMod.PackageId);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(activeMod.PackageIdPlayerFacing))
+                        {
+                            loadedIds.Add(activeMod.PackageIdPlayerFacing);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(activeMod.Name))
+                        {
+                            loadedNames.Add(activeMod.Name);
+                        }
+                    }
+                }
+
+                missingDeps = FilterLoadedDependencies(meta.UnsatisfiedDependencies(), loadedIds, loadedNames);
             }
             catch
             {
                 // Ignore metadata inspection failures.
             }
 
-            List<string>? activeIncompats = null;
             try
             {
                 var incompatList = meta.IncompatibleWith;
-                var activeMods = LoadedModManager.RunningModsListForReading;
                 if (incompatList != null && incompatList.Count > 0 && activeMods != null)
                 {
                     activeIncompats = new List<string>();
@@ -94,14 +128,74 @@ public static class FixAdvisor
         PopulateFixesFromContext(error, ctx);
     }
 
+    internal static List<string> FilterLoadedDependencies(
+        IEnumerable<string>? unsatisfied,
+        IEnumerable<string>? loadedPackageIds,
+        IEnumerable<string>? loadedModNames)
+    {
+        var result = new List<string>();
+        if (unsatisfied == null)
+        {
+            return result;
+        }
+
+        var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (loadedPackageIds != null)
+        {
+            foreach (var id in loadedPackageIds)
+            {
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    loaded.Add(id);
+                }
+            }
+        }
+
+        if (loadedModNames != null)
+        {
+            foreach (var name in loadedModNames)
+            {
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    loaded.Add(name);
+                }
+            }
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dep in unsatisfied)
+        {
+            if (string.IsNullOrWhiteSpace(dep))
+            {
+                continue;
+            }
+
+            if (!loaded.Contains(dep) && seen.Add(dep))
+            {
+                result.Add(dep);
+            }
+        }
+
+        return result;
+    }
+
     internal static void PopulateFixesFromContext(CapturedError error, FixModContext? ctx)
     {
         var fixes = new List<string>();
-        var target = !string.IsNullOrWhiteSpace(error.BlamedPackageId) && error.BlamedPackageId != "unknown"
-            ? error.BlamedPackageId
-            : "this mod";
+        var isUnknown = string.IsNullOrWhiteSpace(error.BlamedPackageId) ||
+                        string.Equals(error.BlamedPackageId, "unknown", StringComparison.OrdinalIgnoreCase);
+        var target = !isUnknown ? error.BlamedPackageId : "this mod";
 
         var combined = $"{error.Message}\n{error.StackTrace}";
+
+        // 0. Fatal play-data abort causing RimWorld to reset ModsConfig mid-load.
+        if (ContainsAny(combined, "Caught exception while loading play data") &&
+            ContainsAny(combined, "Resetting mods config"))
+        {
+            AddUnique(
+                fixes,
+                $"Play data loading aborted on an unhandled exception in '{target}', causing RimWorld to reset ModsConfig mid-load. Fix or disable '{target}' first — downstream missing-texture and DefaultStuffFor errors are likely cascading symptoms.");
+        }
 
         // 1. Multi-mod Harmony patch conflict (live-only insight RimSort can't see).
         if (error.ConflictingHarmonyMods.Count >= 2)
@@ -146,8 +240,11 @@ public static class FixAdvisor
             }
         }
 
-        // 4a. Missing C# type / class.
-        if (ContainsAny(combined, "Could not find type", "Could not find class"))
+        // 4a. Missing C# type / class (ignore harmless Scribe rename fallbacks).
+        var isScribeFallback = combined.ContainsIgnoreCase("Trying to use ") &&
+                               combined.ContainsIgnoreCase(" instead");
+        if (!isScribeFallback &&
+            ContainsAny(combined, "Could not find type", "Could not find a type", "Could not find class", "Could not find a class"))
         {
             AddUnique(
                 fixes,
@@ -163,7 +260,7 @@ public static class FixAdvisor
         }
 
         // 5. Duplicate Def / XML node.
-        if (ContainsAny(combined, "Duplicate defName", "Duplicate XML node", "has multiple "))
+        if (ContainsAny(combined, "Duplicate defName", "Duplicate XML node", "has multiple ", "Adding duplicate "))
         {
             AddUnique(
                 fixes,
@@ -212,9 +309,18 @@ public static class FixAdvisor
         // 8. Default fallback.
         if (fixes.Count == 0)
         {
-            AddUnique(
-                fixes,
-                $"Use 'Copy PackageId' to find and disable '{target}' in RimSort (or 'Open Mod Folder' to inspect it) on a test save to confirm.");
+            if (isUnknown)
+            {
+                AddUnique(
+                    fixes,
+                    "No specific mod was automatically identified. Inspect the error message/stack trace or fix earlier 'Likely Root Causes' errors first, as many unattributed errors are cascading symptoms.");
+            }
+            else
+            {
+                AddUnique(
+                    fixes,
+                    $"Use 'Copy PackageId' to find and disable '{target}' in RimSort (or 'Open Mod Folder' to inspect it) on a test save to confirm.");
+            }
         }
 
         error.SuggestedFixes = fixes;

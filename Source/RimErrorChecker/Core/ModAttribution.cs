@@ -31,7 +31,10 @@ public static class ModAttribution
         new(@"^Mod\s+([A-Za-z0-9_.\-]+)\s+has\s+multiple\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex MissingTypeRegex =
-        new(@"Could not find (?:type|class)(?: named)?\s+([A-Za-z_][A-Za-z0-9_.+]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"Could not find (?:a )?(?:type|class)(?: named)?\s+([A-Za-z_][A-Za-z0-9_.+]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex LoadingProgressContentRegex =
+        new(@"^\[Loading Progress\][^\r\n]*working on content from '([^']+)' \(([^)]+)\)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly string[] InfrastructureTypePrefixes =
     {
@@ -46,7 +49,19 @@ public static class ModAttribution
         "Verse.Root",
         "Verse.GenThreading",
         "Verse.GenGeneric",
-        "Verse.ParseHelper"
+        "Verse.ParseHelper",
+        "RimWorld.DefGenerator"
+    };
+
+    private static readonly string[] HarmonyFooterPrefixes =
+    {
+        "- PREFIX ",
+        "- POSTFIX ",
+        "- TRANSPILER ",
+        "- FINALIZER ",
+        "- INNERPREFIX ",
+        "- INNERPOSTFIX ",
+        "- INNERFINALIZER "
     };
 
     private static readonly HashSet<string> BuiltInNamespaces = new(StringComparer.OrdinalIgnoreCase)
@@ -261,8 +276,88 @@ public static class ModAttribution
             return null;
         }
 
-        var match = MissingTypeRegex.Match(message!);
+        if (message!.ContainsIgnoreCase("Trying to use ") && message.ContainsIgnoreCase(" instead"))
+        {
+            return null;
+        }
+
+        var match = MissingTypeRegex.Match(message);
         return match.Success && match.Groups.Count >= 2 ? match.Groups[1].Value : null;
+    }
+
+    internal static string? ExtractLoadingProgressContentPackageId(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return null;
+        }
+
+        var match = LoadingProgressContentRegex.Match(message!);
+        return match.Success && match.Groups.Count >= 3 ? match.Groups[2].Value.Trim() : null;
+    }
+
+    internal static string StripHarmonyPatchFooter(string? stackTrace)
+    {
+        if (string.IsNullOrEmpty(stackTrace))
+        {
+            return string.Empty;
+        }
+
+        var lines = stackTrace!.Split('\n');
+        var kept = new List<string>(lines.Length);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].TrimStart();
+            var isFooter = false;
+            for (var p = 0; p < HarmonyFooterPrefixes.Length; p++)
+            {
+                if (trimmed.StartsWith(HarmonyFooterPrefixes[p], StringComparison.OrdinalIgnoreCase))
+                {
+                    isFooter = true;
+                    break;
+                }
+            }
+
+            if (!isFooter)
+            {
+                kept.Add(lines[i]);
+            }
+        }
+
+        return string.Join("\n", kept);
+    }
+
+    internal static string ExtractEmbeddedStackTrace(string? message)
+    {
+        if (string.IsNullOrEmpty(message))
+        {
+            return string.Empty;
+        }
+
+        var firstNewline = message!.IndexOf('\n');
+        if (firstNewline < 0)
+        {
+            return string.Empty;
+        }
+
+        var body = StripHarmonyPatchFooter(message.Substring(firstNewline + 1));
+        if (string.IsNullOrEmpty(body))
+        {
+            return string.Empty;
+        }
+
+        var lines = body.Split('\n');
+        var frames = new List<string>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.StartsWith("at ", StringComparison.OrdinalIgnoreCase))
+            {
+                frames.Add(trimmed);
+            }
+        }
+
+        return frames.Count > 0 ? string.Join("\n", frames) : string.Empty;
     }
 
     internal static string? ExtractRootNamespace(string? fullTypeName)
@@ -313,12 +408,17 @@ public static class ModAttribution
 
     internal static bool TraceReferencesAssembly(string? stackTrace, string? assemblyName)
     {
-        if (string.IsNullOrEmpty(stackTrace) || string.IsNullOrEmpty(assemblyName) || assemblyName!.Length < 4)
+        if (string.IsNullOrEmpty(stackTrace) || string.IsNullOrEmpty(assemblyName) || assemblyName!.Length < 3)
         {
             return false;
         }
 
-        var trace = stackTrace!;
+        var trace = StripHarmonyPatchFooter(stackTrace);
+        if (string.IsNullOrEmpty(trace))
+        {
+            return false;
+        }
+
         var asm = assemblyName;
 
         // Pattern A: <assemblyName>. with non-identifier, non-dot boundary before it.
@@ -379,6 +479,33 @@ public static class ModAttribution
                 BlameConfidence.High,
                 $"Message explicitly names mod '{explicitMod.PackageIdPlayerFacing}'");
             return explicitMod;
+        }
+
+        // Pre-Tier 0: Loading Progress deferred action naming the content owner.
+        var lpPkg = ExtractLoadingProgressContentPackageId(error.Message);
+        if (lpPkg != null)
+        {
+            if (lpPkg.StartsWith("Ludeon.RimWorld", StringComparison.OrdinalIgnoreCase))
+            {
+                var coreMod = FindModByPackageId(CorePackageId);
+                error.BlamedPackageId = CorePackageId;
+                error.BlamedModName = "Core / Unattributed";
+                error.BlamedModRootDir = coreMod?.RootDir ?? string.Empty;
+                error.BlamedModLoadOrder = coreMod?.loadOrder ?? -1;
+                error.Confidence = BlameConfidence.Low;
+                error.BlameReason = $"Loading Progress deferred action on official content '{lpPkg}'";
+                return coreMod;
+            }
+
+            if (cache.ByPackageId.TryGetValue(lpPkg, out var lpMod) && !IsIgnoredMod(lpMod))
+            {
+                ApplyBlame(
+                    error,
+                    lpMod,
+                    BlameConfidence.Medium,
+                    $"Loading Progress deferred action on content from '{lpMod.PackageIdPlayerFacing}'");
+                return lpMod;
+            }
         }
 
         // Pre-Tier 0: Missing C# type during Def load (not inside a PatchOperation directly blaming the patcher).
@@ -564,7 +691,36 @@ public static class ModAttribution
             }
         }
 
-        // 3b: Assembly name match in stack trace text.
+        // 3b: Assembly name match in embedded exception stack trace first, then outer stack trace (minus Harmony footers).
+        var isLoadingProgressMsg = error.Message != null &&
+                                   error.Message.StartsWith("[Loading Progress]", StringComparison.OrdinalIgnoreCase);
+
+        var embeddedTrace = ExtractEmbeddedStackTrace(error.Message);
+        if (!string.IsNullOrEmpty(embeddedTrace))
+        {
+            foreach (var kvp in cache.ByAssemblyName)
+            {
+                var asmName = kvp.Key;
+                var mod = kvp.Value;
+                if (IsIgnoredMod(mod))
+                {
+                    continue;
+                }
+
+                if (isLoadingProgressMsg &&
+                    string.Equals(mod.PackageIdPlayerFacing, "ilyvion.LoadingProgress", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (TraceReferencesAssembly(embeddedTrace, asmName))
+                {
+                    ApplyBlame(error, mod, BlameConfidence.Medium, $"Embedded exception stack trace references assembly '{asmName}'");
+                    return mod;
+                }
+            }
+        }
+
         if (!string.IsNullOrEmpty(error.StackTrace))
         {
             foreach (var kvp in cache.ByAssemblyName)
@@ -584,17 +740,30 @@ public static class ModAttribution
             }
         }
 
-        // 3c: PackageId or [ModName] mention in message text.
+        // 3c: PackageId or [ModName] mention in the first line of the message text.
+        var firstLine = error.Message ?? string.Empty;
+        var firstLineEnd = firstLine.IndexOfAny(new[] { '\r', '\n' });
+        if (firstLineEnd >= 0)
+        {
+            firstLine = firstLine.Substring(0, firstLineEnd);
+        }
+
         foreach (var mod in cache.NonOfficialMods)
         {
             var pkg = mod.PackageIdPlayerFacing;
-            if (!string.IsNullOrEmpty(pkg) && pkg.Length >= 5 && error.Message.ContainsIgnoreCase(pkg))
+            if (isLoadingProgressMsg &&
+                string.Equals(pkg, "ilyvion.LoadingProgress", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(pkg) && pkg.Length >= 5 && firstLine.ContainsIgnoreCase(pkg))
             {
                 ApplyBlame(error, mod, BlameConfidence.Medium, $"Message mentions PackageId '{pkg}'");
                 return mod;
             }
 
-            if (!string.IsNullOrEmpty(mod.Name) && mod.Name.Length >= 4 && error.Message.ContainsIgnoreCase($"[{mod.Name}]"))
+            if (!string.IsNullOrEmpty(mod.Name) && mod.Name.Length >= 4 && firstLine.ContainsIgnoreCase($"[{mod.Name}]"))
             {
                 ApplyBlame(error, mod, BlameConfidence.Medium, $"Message contains mod tag '[{mod.Name}]'");
                 return mod;

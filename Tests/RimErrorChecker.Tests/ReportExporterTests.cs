@@ -123,4 +123,54 @@ public sealed class ReportExporterTests
         Assert.Contains("broke **3** Def load entries (**30** total hits)", report);
         Assert.Contains("**Duplicate Defs** in `Leo.PropsDecor` — **2** duplicate Def entries.", report);
     }
+
+    [Fact]
+    public void BuildErrorReport_SurfacesFatalAbortFirstGroupsMissingTypesByModAndCountsAddingDuplicate()
+    {
+        var items = new List<CapturedError>
+        {
+            new()
+            {
+                Severity = ErrorSeverity.Warning,
+                BlamedPackageId = "OskarPotocki.VanillaFactionsExpanded.Core",
+                BlamedModName = "Vanilla Expanded Framework",
+                Message = "Caught exception while loading play data but there are active mods other than Core. Resetting mods config and trying again.",
+                Count = 1
+            },
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "rjw.sexslavecraft.TieJinVer",
+                BlamedModName = "RJW-SexSlaveCraft",
+                Message = "Could not find a type named SexSlaveCraft.TypeOne",
+                Count = 2
+            },
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "rjw.sexslavecraft.TieJinVer",
+                BlamedModName = "RJW-SexSlaveCraft",
+                Message = "Could not find a type named SexSlaveCraft.TypeTwo",
+                Count = 3
+            },
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "VanillaExpanded.VFEFactory",
+                BlamedModName = "VFE Factory",
+                Message = "Adding duplicate PipeSystem.ProcessDef name: VFEFactory_FishingProcess_Fish_Salmon",
+                Count = 1
+            }
+        };
+
+        var report = ReportBuilder.BuildErrorReport(items);
+
+        var fatalIdx = report.IndexOf("**Fatal load abort** in `OskarPotocki.VanillaFactionsExpanded.Core`", StringComparison.Ordinal);
+        var missingIdx = report.IndexOf("**Missing C# types** in `rjw.sexslavecraft.TieJinVer` (2 types, e.g. `SexSlaveCraft.TypeOne`, `SexSlaveCraft.TypeTwo`)", StringComparison.Ordinal);
+        var dupIdx = report.IndexOf("**Duplicate Defs** in `VanillaExpanded.VFEFactory`", StringComparison.Ordinal);
+
+        Assert.True(fatalIdx >= 0);
+        Assert.True(missingIdx > fatalIdx);
+        Assert.True(dupIdx > missingIdx);
+    }
 }

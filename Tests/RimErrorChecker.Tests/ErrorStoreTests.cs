@@ -261,6 +261,42 @@ public sealed class ErrorStoreTests
         "96.25",
         "values")]
     [InlineData(
+        "Could not load Texture2D at 'Terrain/Surfaces/PollutionFloorSmooth' in any active mod or in base resources.",
+        true,
+        "Could not load Texture2D under 'Terrain/Surfaces/...' in any active mod or in base resources.",
+        "Terrain/Surfaces/PollutionFloorSmooth",
+        "textures")]
+    [InlineData(
+        "Failed to find any textures at Things/Building/BuildingStyles/Totemic/WallLamp/WallLampTotemic while constructing Multi(initPath=Things/Building/BuildingStyles/Totemic/WallLamp/WallLampTotemic)",
+        true,
+        "Failed to find any textures under 'Things/Building/...'.",
+        "Things/Building/BuildingStyles/Totemic/WallLamp/WallLampTotemic",
+        "textures")]
+    [InlineData(
+        "Collection cannot init: No textures found at path Things/Building/GrayStatue",
+        true,
+        "Collection cannot init: No textures found under 'Things/Building/...'.",
+        "Things/Building/GrayStatue",
+        "paths")]
+    [InlineData(
+        "[SerializeDefXML] Building_BaseOnaholeBed.category keeps the C# default but parent 'FurnitureBase' sets 'Building'; the generated XML elides the field, so the parent value silently applies.",
+        true,
+        "[SerializeDefXML] Fields keep C# default while parent 'FurnitureBase' overrides them (elided in generated XML).",
+        "Building_BaseOnaholeBed.category",
+        "fields")]
+    [InlineData(
+        "Adding duplicate PipeSystem.ProcessDef name: VFEFactory_FishingProcess_Fish_Salmon",
+        true,
+        "Adding duplicate PipeSystem.ProcessDef defNames.",
+        "VFEFactory_FishingProcess_Fish_Salmon",
+        "Defs")]
+    [InlineData(
+        "Error while initializing 'sbz_SafeASF' from mod '[sbz] Neat Storage':\nSystem.NullReferenceException: Object reference not set",
+        true,
+        "Error while initializing Defs from mod '[sbz] Neat Storage'.",
+        "sbz_SafeASF",
+        "Defs")]
+    [InlineData(
         "Custom one-off log message",
         false,
         "Custom one-off log message",

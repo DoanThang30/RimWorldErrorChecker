@@ -104,4 +104,60 @@ public sealed class FixAdvisorTests
         FixAdvisor.PopulateFixesFromContext(duplicateDef, null);
         Assert.Contains(duplicateDef.SuggestedFixes, f => f.Contains("Duplicate definition detected"));
     }
+
+    [Fact]
+    public void FilterLoadedDependencies_SuppressesLoadedIdsAndNames()
+    {
+        var filtered = FixAdvisor.FilterLoadedDependencies(
+            new[] { "Harmony", "brrainz.harmony", "OskarPotocki.VanillaFactionsExpanded.Core", "Missing.Dep", "missing.dep" },
+            new[] { "brrainz.harmony", "OskarPotocki.VanillaFactionsExpanded.Core" },
+            new[] { "Harmony", "Vanilla Expanded Framework" });
+
+        Assert.Equal(new[] { "Missing.Dep" }, filtered);
+    }
+
+    [Fact]
+    public void PopulateFixes_HandlesArticleAMissingTypeScribeFallbackAddingDuplicateFatalAbortAndUnknown()
+    {
+        var missingTypeA = new CapturedError
+        {
+            BlamedPackageId = "rjw.sexslavecraft.TieJinVer",
+            Message = "Could not find a type named SexSlaveCraft.ThoughtWorker_SSCCultureMood"
+        };
+        FixAdvisor.PopulateFixesFromContext(missingTypeA, null);
+        Assert.Contains(missingTypeA.SuggestedFixes, f => f.Contains("missing C# class"));
+
+        var scribeFallback = new CapturedError
+        {
+            BlamedPackageId = "rim.job.world",
+            Message = "Could not find class rjw.RJWSettings while resolving node ModSettings. Trying to use rjw.Settings.RJWSettings instead."
+        };
+        FixAdvisor.PopulateFixesFromContext(scribeFallback, null);
+        Assert.DoesNotContain(scribeFallback.SuggestedFixes, f => f.Contains("missing C# class"));
+
+        var addDup = new CapturedError
+        {
+            BlamedPackageId = "VanillaExpanded.VFEFactory",
+            Message = "Adding duplicate PipeSystem.ProcessDef name: VFEFactory_FishingProcess_Fish_Salmon"
+        };
+        FixAdvisor.PopulateFixesFromContext(addDup, null);
+        Assert.Contains(addDup.SuggestedFixes, f => f.Contains("Duplicate definition detected"));
+
+        var fatalAbort = new CapturedError
+        {
+            BlamedPackageId = "OskarPotocki.VanillaFactionsExpanded.Core",
+            Message = "Caught exception while loading play data but there are active mods other than Core. Resetting mods config and trying again."
+        };
+        FixAdvisor.PopulateFixesFromContext(fatalAbort, null);
+        Assert.Contains(fatalAbort.SuggestedFixes, f => f.Contains("Play data loading aborted"));
+
+        var unknown = new CapturedError
+        {
+            BlamedPackageId = "unknown",
+            Message = "MatFrom with null sourceTex."
+        };
+        FixAdvisor.PopulateFixesFromContext(unknown, null);
+        Assert.Contains(unknown.SuggestedFixes, f => f.Contains("No specific mod was automatically identified"));
+        Assert.DoesNotContain(unknown.SuggestedFixes, f => f.Contains("disable 'this mod' in RimSort"));
+    }
 }

@@ -145,7 +145,9 @@ public static class ReportBuilder
     private static List<string> BuildRootCauseBullets(IReadOnlyList<CapturedError> items, long nowTicks)
     {
         var bullets = new List<string>();
-        var missingTypes = new Dictionary<string, (string BlamedPkg, int Unique, int Hits)>(StringComparer.OrdinalIgnoreCase);
+        var fatalAborts = new List<string>();
+        var fatalAbortSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var missingTypesByMod = new Dictionary<string, (HashSet<string> Types, List<string> SampleTypes, int Unique, int Hits)>(StringComparer.OrdinalIgnoreCase);
         var binaryMismatches = new Dictionary<string, (int Unique, int Hits)>(StringComparer.OrdinalIgnoreCase);
         var duplicateDefs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var activeSpam = new List<(CapturedError Entry, float Rate)>();
@@ -159,19 +161,34 @@ public static class ReportBuilder
             var combined = string.IsNullOrEmpty(e.StackTrace) ? msg : $"{msg}\n{e.StackTrace}";
             var affected = Math.Max(1, e.UniqueVariantCount);
 
+            if (msg.ContainsIgnoreCase("Caught exception while loading play data") &&
+                msg.ContainsIgnoreCase("Resetting mods config"))
+            {
+                var pkg = string.IsNullOrWhiteSpace(e.BlamedPackageId) ? "unknown" : e.BlamedPackageId;
+                if (fatalAbortSet.Add(pkg))
+                {
+                    fatalAborts.Add(pkg);
+                }
+            }
+
             var missingType = ModAttribution.ExtractMissingTypeName(msg);
             if (!string.IsNullOrEmpty(missingType))
             {
-                if (missingTypes.TryGetValue(missingType!, out var cur))
+                var pkgKey = string.IsNullOrWhiteSpace(e.BlamedPackageId) ? "unknown" : e.BlamedPackageId;
+                if (missingTypesByMod.TryGetValue(pkgKey, out var cur))
                 {
-                    var pkg = IsFallbackBucket(cur.BlamedPkg) && !IsFallbackBucket(e.BlamedPackageId)
-                        ? e.BlamedPackageId
-                        : cur.BlamedPkg;
-                    missingTypes[missingType!] = (pkg, cur.Unique + affected, cur.Hits + e.Count);
+                    if (cur.Types.Add(missingType!) && cur.SampleTypes.Count < 5)
+                    {
+                        cur.SampleTypes.Add(missingType!);
+                    }
+
+                    missingTypesByMod[pkgKey] = (cur.Types, cur.SampleTypes, cur.Unique + affected, cur.Hits + e.Count);
                 }
                 else
                 {
-                    missingTypes[missingType!] = (e.BlamedPackageId, affected, e.Count);
+                    var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { missingType! };
+                    var samples = new List<string> { missingType! };
+                    missingTypesByMod[pkgKey] = (types, samples, affected, e.Count);
                 }
             }
 
@@ -192,7 +209,8 @@ public static class ReportBuilder
 
             if (msg.ContainsIgnoreCase("has multiple ") ||
                 msg.ContainsIgnoreCase("Duplicate defName") ||
-                msg.ContainsIgnoreCase("Duplicate XML node"))
+                msg.ContainsIgnoreCase("Duplicate XML node") ||
+                msg.ContainsIgnoreCase("Adding duplicate "))
             {
                 duplicateDefs[e.BlamedPackageId] = duplicateDefs.TryGetValue(e.BlamedPackageId, out var c) ? c + affected : affected;
             }
@@ -205,17 +223,43 @@ public static class ReportBuilder
 
             if (msg.ContainsIgnoreCase("Could not resolve cross-reference") ||
                 msg.ContainsIgnoreCase(": no race") ||
-                msg.ContainsIgnoreCase("has no race"))
+                msg.ContainsIgnoreCase("has no race") ||
+                msg.ContainsIgnoreCase("Could not load Texture2D") ||
+                msg.ContainsIgnoreCase("Failed to find any textures") ||
+                msg.ContainsIgnoreCase("Collection cannot init: No textures") ||
+                msg.ContainsIgnoreCase("MatFrom with null sourceTex"))
             {
                 cascadingUnique += affected;
                 cascadingHits += e.Count;
             }
         }
 
-        foreach (var kvp in missingTypes.OrderByDescending(k => k.Value.Unique).ThenByDescending(k => k.Value.Hits))
+        for (var i = 0; i < fatalAborts.Count; i++)
         {
+            var pkg = fatalAborts[i];
             bullets.Add(
-                $"**Missing C# type** `{kvp.Key}` (blamed: `{kvp.Value.BlamedPkg}`) — broke **{kvp.Value.Unique}** Def load entries (**{kvp.Value.Hits}** total hits). This commonly causes cascading cross-reference and 'no race' errors.");
+                $"**Fatal load abort** in `{pkg}` — PlayDataLoader threw an exception and reset ModsConfig mid-load. Most downstream texture, cross-reference, and DefaultStuffFor errors are cascading symptoms.");
+        }
+
+        foreach (var kvp in missingTypesByMod.OrderByDescending(k => k.Value.Unique).ThenByDescending(k => k.Value.Hits))
+        {
+            if (kvp.Value.Types.Count == 1)
+            {
+                bullets.Add(
+                    $"**Missing C# type** `{kvp.Value.SampleTypes[0]}` (blamed: `{kvp.Key}`) — broke **{kvp.Value.Unique}** Def load entries (**{kvp.Value.Hits}** total hits). This commonly causes cascading cross-reference and 'no race' errors.");
+            }
+            else
+            {
+                var sampleList = string.Join(", ", kvp.Value.SampleTypes.Select(t => $"`{t}`"));
+                var remaining = kvp.Value.Types.Count - kvp.Value.SampleTypes.Count;
+                if (remaining > 0)
+                {
+                    sampleList += $" (+{remaining} more)";
+                }
+
+                bullets.Add(
+                    $"**Missing C# types** in `{kvp.Key}` ({kvp.Value.Types.Count} types, e.g. {sampleList}) — broke **{kvp.Value.Unique}** Def load entries (**{kvp.Value.Hits}** total hits). Likely missing or failed DLL for this RimWorld version.");
+            }
         }
 
         foreach (var kvp in binaryMismatches.OrderByDescending(k => k.Value.Unique).ThenByDescending(k => k.Value.Hits))
@@ -249,7 +293,7 @@ public static class ReportBuilder
         if (cascadingUnique > 0)
         {
             bullets.Add(
-                $"**Cascading secondary symptoms**: **{cascadingUnique}** cross-reference / missing-race entries (**{cascadingHits}** total hits). Fixing the Def-loading errors above usually resolves most of these.");
+                $"**Cascading secondary symptoms**: **{cascadingUnique}** cross-reference / missing-race / missing-texture entries (**{cascadingHits}** total hits). Fixing the Def-loading errors above usually resolves most of these.");
         }
 
         return bullets;

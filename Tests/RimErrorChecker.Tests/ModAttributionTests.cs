@@ -63,6 +63,7 @@ public sealed class ModAttributionTests
     [InlineData("Verse.DirectXmlToObjectNew", true)]
     [InlineData("Verse.DirectXmlCrossRefLoader+<>c__DisplayClass16_0", true)]
     [InlineData("Verse.DefDatabase`1", true)]
+    [InlineData("RimWorld.DefGenerator", true)]
     [InlineData("System.Threading.Thread", true)]
     [InlineData("RimWorld.Pawn_HealthTracker", false)]
     [InlineData("Verse.Pawn", false)]
@@ -97,5 +98,67 @@ public sealed class ModAttributionTests
         Assert.Null(ModAttribution.ExtractRootNamespace("Verse.ThingDef"));
         Assert.Null(ModAttribution.ExtractRootNamespace("RimWorld.CompProperties"));
         Assert.Empty(ModAttribution.ExtractMeaningfulTypeTokens("Vanilla_Framework"));
+    }
+
+    [Fact]
+    public void ExtractMissingTypeName_MatchesArticleAAndIgnoresScribeFallback()
+    {
+        Assert.Equal(
+            "SexSlaveCraft.ThoughtWorker_SSCCultureMood",
+            ModAttribution.ExtractMissingTypeName("Could not find a type named SexSlaveCraft.ThoughtWorker_SSCCultureMood"));
+
+        Assert.Null(ModAttribution.ExtractMissingTypeName(
+            "Could not find class rjw.RJWSettings while resolving node ModSettings. Trying to use rjw.Settings.RJWSettings instead."));
+    }
+
+    [Fact]
+    public void StripHarmonyPatchFooter_RemovesPatchEntriesAndPreventsFalseAttribution()
+    {
+        const string trace =
+            "   at Verse.Log.Warning(String text) in Assembly-CSharp.dll:token 0x6000687+0x87\n" +
+            "   at Verse.LoadedModManager.ParseAndProcessXML()\n" +
+            "    - PREFIX ordpus.logafterdeferror: Verse.Log.Warning <- Void LogAfterDefError.Log_Warning:Prefix(String text)\n" +
+            "    - TRANSPILER bs.postinheritanceoperation: Verse.LoadedModManager.ParseAndProcessXML <- IEnumerable`1 PostInheritanceOperation.XmlInheritanceResolvePostfix:Transpiler()";
+
+        var stripped = ModAttribution.StripHarmonyPatchFooter(trace);
+        Assert.Contains("Verse.Log.Warning", stripped);
+        Assert.DoesNotContain("LogAfterDefError", stripped);
+        Assert.DoesNotContain("PostInheritanceOperation", stripped);
+
+        Assert.False(ModAttribution.TraceReferencesAssembly(trace, "LogAfterDefError"));
+        Assert.False(ModAttribution.TraceReferencesAssembly(trace, "PostInheritanceOperation"));
+    }
+
+    [Fact]
+    public void ExtractEmbeddedStackTrace_ExtractsInnerFramesAndStripsHarmonyFooter()
+    {
+        const string message =
+            "Caught exception while loading play data but there are active mods other than Core. Resetting mods config and trying again.\n" +
+            "The exception was: System.NullReferenceException: Object reference not set\n" +
+            "   at RimWorld.StatExtension.GetStatValueAbstract() in Assembly-CSharp.dll\n" +
+            "   at VEF.Pawns.VanillaExpandedFramework_ThingDefGenerator_Corpses_ImpliedCorpseDefs_Patch.Postfix() in VEF.dll\n" +
+            "    - POSTFIX OskarPotocki.VEF: RimWorld.ThingDefGenerator_Corpses.GenerateCorpseDef <- Void SomePatch:Handle()\n" +
+            "    - PREFIX ordpus.logafterdeferror: Verse.Log.Warning <- Void LogAfterDefError.Log_Warning:Prefix()";
+
+        var embedded = ModAttribution.ExtractEmbeddedStackTrace(message);
+        Assert.Contains("VEF.Pawns.VanillaExpandedFramework_ThingDefGenerator_Corpses_ImpliedCorpseDefs_Patch.Postfix()", embedded);
+        Assert.DoesNotContain("LogAfterDefError", embedded);
+        Assert.DoesNotContain("- POSTFIX", embedded);
+        Assert.True(ModAttribution.TraceReferencesAssembly(embedded, "VEF"));
+    }
+
+    [Theory]
+    [InlineData(
+        "[Loading Progress] Could not execute post-long-event action Verse.BuildableDef.PostLoad from RimWorld, working on content from 'Alpha Memes' (Sarg.AlphaMemes). Loading Progress only runs this action on the game's behalf.",
+        "Sarg.AlphaMemes")]
+    [InlineData(
+        "[Loading Progress] Could not execute post-long-event action Verse.BuildableDef.PostLoad from RimWorld, working on content from 'Ideology' (Ludeon.RimWorld.Ideology). Loading Progress only runs this action on the game's behalf.",
+        "Ludeon.RimWorld.Ideology")]
+    [InlineData(
+        "Unrelated error message",
+        null)]
+    public void ExtractLoadingProgressContentPackageId_ParsesContentOwner(string message, string? expected)
+    {
+        Assert.Equal(expected, ModAttribution.ExtractLoadingProgressContentPackageId(message));
     }
 }
