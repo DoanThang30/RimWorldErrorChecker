@@ -173,4 +173,25 @@ public sealed class ReportExporterTests
         Assert.True(missingIdx > fatalIdx);
         Assert.True(dupIdx > missingIdx);
     }
+
+    [Fact]
+    public void BuildErrorReport_OmitsCascadingSectionWhenNoRootCauseExists()
+    {
+        var items = new List<CapturedError>
+        {
+            new()
+            {
+                Severity = ErrorSeverity.Error,
+                BlamedPackageId = "author.mymod",
+                BlamedModName = "My Mod",
+                Message = "Could not load Texture2D under 'UI/Icons/...' in any active mod or in base resources.",
+                Count = 1
+            }
+        };
+
+        var report = ReportBuilder.BuildErrorReport(items);
+
+        Assert.DoesNotContain("## Likely Root Causes", report);
+        Assert.DoesNotContain("Cascading secondary symptoms", report);
+    }
 }

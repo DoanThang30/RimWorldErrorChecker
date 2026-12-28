@@ -56,10 +56,10 @@ internal static class ErrorPatternNormalizer
         new(@"^Could not load Texture2D at '([^']+)' in any active mod or in base resources\.?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex FindAnyTexturesRegex =
-        new(@"^Failed to find any textures at ([^\s]+)(?:\s+while constructing\b.*)?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^Failed to find any textures at (.+?)(?:\s+while constructing\b.*)?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex CollectionNoTexturesRegex =
-        new(@"^Collection cannot init:\s*No textures found at path ([^\s]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"^Collection cannot init:\s*No textures found at path (.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex SerializeDefXmlRegex =
         new(@"^\[SerializeDefXML\]\s+([^\s.]+)\.([^\s]+)\s+keeps the C# default but parent '([^']+)' sets\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -187,40 +187,31 @@ internal static class ErrorPatternNormalizer
         m = LoadTexture2DRegex.Match(firstLine);
         if (m.Success)
         {
-            var path = m.Groups[1].Value.Trim();
-            var prefix = ExtractTextureGroupPrefix(path);
-            return new NormalizedErrorPattern(
-                isCollapsed: true,
-                groupKey: $"Tex2D|{prefix}",
-                displayMessage: $"Could not load Texture2D under '{prefix}/...' in any active mod or in base resources.",
-                variantLabel: path,
-                variantNoun: "textures");
+            return NormalizeTexture(
+                m.Groups[1].Value,
+                "Tex2D",
+                "Could not load Texture2D under '{0}/...' in any active mod or in base resources.",
+                "textures");
         }
 
         m = FindAnyTexturesRegex.Match(firstLine);
         if (m.Success)
         {
-            var path = m.Groups[1].Value.Trim();
-            var prefix = ExtractTextureGroupPrefix(path);
-            return new NormalizedErrorPattern(
-                isCollapsed: true,
-                groupKey: $"FindTex|{prefix}",
-                displayMessage: $"Failed to find any textures under '{prefix}/...'.",
-                variantLabel: path,
-                variantNoun: "textures");
+            return NormalizeTexture(
+                m.Groups[1].Value,
+                "FindTex",
+                "Failed to find any textures under '{0}/...'.",
+                "textures");
         }
 
         m = CollectionNoTexturesRegex.Match(firstLine);
         if (m.Success)
         {
-            var path = m.Groups[1].Value.Trim();
-            var prefix = ExtractTextureGroupPrefix(path);
-            return new NormalizedErrorPattern(
-                isCollapsed: true,
-                groupKey: $"ColNoTex|{prefix}",
-                displayMessage: $"Collection cannot init: No textures found under '{prefix}/...'.",
-                variantLabel: path,
-                variantNoun: "paths");
+            return NormalizeTexture(
+                m.Groups[1].Value,
+                "ColNoTex",
+                "Collection cannot init: No textures found under '{0}/...'.",
+                "paths");
         }
 
         m = SerializeDefXmlRegex.Match(firstLine);
@@ -271,20 +262,35 @@ internal static class ErrorPatternNormalizer
             variantNoun: null);
     }
 
+    private static NormalizedErrorPattern NormalizeTexture(
+        string rawPath,
+        string keyPrefix,
+        string displayTemplate,
+        string variantNoun)
+    {
+        var path = rawPath.Trim();
+        var prefix = ExtractTextureGroupPrefix(path);
+        return new NormalizedErrorPattern(
+            isCollapsed: true,
+            groupKey: $"{keyPrefix}|{prefix}",
+            displayMessage: string.Format(displayTemplate, prefix),
+            variantLabel: path,
+            variantNoun: variantNoun);
+    }
+
     private static string ExtractTextureGroupPrefix(string path)
     {
         var parts = path.Trim().Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
+        if (parts.Length <= 1)
         {
             return "root";
         }
 
-        if (parts.Length >= 2 &&
-            (string.Equals(parts[0], "Things", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(parts[0], "Terrain", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(parts[0], "Terrains", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(parts[0], "UI", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(parts[0], "World", StringComparison.OrdinalIgnoreCase)))
+        if (string.Equals(parts[0], "Things", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(parts[0], "Terrain", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(parts[0], "Terrains", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(parts[0], "UI", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(parts[0], "World", StringComparison.OrdinalIgnoreCase))
         {
             return $"{parts[0]}/{parts[1]}";
         }

@@ -161,4 +161,35 @@ public sealed class ModAttributionTests
     {
         Assert.Equal(expected, ModAttribution.ExtractLoadingProgressContentPackageId(message));
     }
+
+    [Fact]
+    public void ExtractRootNamespace_AllowsThreeLetterModNamespaces()
+    {
+        Assert.Equal("VEF", ModAttribution.ExtractRootNamespace("VEF.CustomComp"));
+        Assert.Equal("rjw", ModAttribution.ExtractRootNamespace("rjw.SomeType"));
+    }
+
+    [Fact]
+    public void FindFirstReferencedAssembly_FollowsFrameOrderAndRespectsFilter()
+    {
+        const string trace =
+            "   at RJW_Onahole.DefXmlSerializer.WarnOnElidedInheritedDefaults() in RJW_Onahole.dll:token 0x60001bf+0xd0\n" +
+            "   at ilyvion.LoadingProgress.CallingAssembly.Run() in ilyvion.LoadingProgress.dll:token 0x6000045+0x1b\n" +
+            "    - PREFIX ordpus.logafterdeferror: Verse.Log.Warning <- Void LogAfterDefError.Log_Warning:Prefix()";
+
+        // Even though LoadingProgress appears first in the candidate list (earlier load order), RJW_Onahole is the top frame.
+        var candidates = new[] { "ilyvion.LoadingProgress", "RJW_Onahole", "LogAfterDefError" };
+        Assert.Equal("RJW_Onahole", ModAttribution.FindFirstReferencedAssembly(trace, candidates));
+
+        Assert.Equal(
+            "ilyvion.LoadingProgress",
+            ModAttribution.FindFirstReferencedAssembly(
+                trace,
+                candidates,
+                asm => !string.Equals(asm, "RJW_Onahole", StringComparison.OrdinalIgnoreCase)));
+
+        Assert.Null(ModAttribution.FindFirstReferencedAssembly(
+            "    - PREFIX ordpus.logafterdeferror: Verse.Log.Warning <- Void LogAfterDefError.Log_Warning:Prefix()",
+            candidates));
+    }
 }

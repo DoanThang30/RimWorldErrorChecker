@@ -146,7 +146,6 @@ public static class ReportBuilder
     {
         var bullets = new List<string>();
         var fatalAborts = new List<string>();
-        var fatalAbortSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var missingTypesByMod = new Dictionary<string, (HashSet<string> Types, List<string> SampleTypes, int Unique, int Hits)>(StringComparer.OrdinalIgnoreCase);
         var binaryMismatches = new Dictionary<string, (int Unique, int Hits)>(StringComparer.OrdinalIgnoreCase);
         var duplicateDefs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -165,7 +164,7 @@ public static class ReportBuilder
                 msg.ContainsIgnoreCase("Resetting mods config"))
             {
                 var pkg = string.IsNullOrWhiteSpace(e.BlamedPackageId) ? "unknown" : e.BlamedPackageId;
-                if (fatalAbortSet.Add(pkg))
+                if (!fatalAborts.Contains(pkg, StringComparer.OrdinalIgnoreCase))
                 {
                     fatalAborts.Add(pkg);
                 }
@@ -290,7 +289,7 @@ public static class ReportBuilder
             bullets.Add($"**Active spam** in `{spam.Entry.BlamedPackageId}` ({(int)Math.Round(spam.Rate)}/s) — {msg}");
         }
 
-        if (cascadingUnique > 0)
+        if (cascadingUnique > 0 && bullets.Count > 0)
         {
             bullets.Add(
                 $"**Cascading secondary symptoms**: **{cascadingUnique}** cross-reference / missing-race / missing-texture entries (**{cascadingHits}** total hits). Fixing the Def-loading errors above usually resolves most of these.");

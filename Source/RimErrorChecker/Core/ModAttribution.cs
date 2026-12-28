@@ -376,7 +376,7 @@ public static class ModAttribution
 
         var dotIdx = text.IndexOf('.');
         var root = dotIdx >= 0 ? text.Substring(0, dotIdx) : text;
-        if (root.Length < 4 || BuiltInNamespaces.Contains(root))
+        if (root.Length < 3 || BuiltInNamespaces.Contains(root))
         {
             return null;
         }
@@ -414,13 +414,57 @@ public static class ModAttribution
         }
 
         var trace = StripHarmonyPatchFooter(stackTrace);
+        return !string.IsNullOrEmpty(trace) && TextReferencesAssembly(trace, assemblyName);
+    }
+
+    internal static string? FindFirstReferencedAssembly(
+        string? stackTrace,
+        IEnumerable<string> assemblyNames,
+        Func<string, bool>? isAllowed = null)
+    {
+        var trace = StripHarmonyPatchFooter(stackTrace);
         if (string.IsNullOrEmpty(trace))
         {
-            return false;
+            return null;
         }
 
-        var asm = assemblyName;
+        var candidates = new List<string>();
+        foreach (var name in assemblyNames)
+        {
+            if (!string.IsNullOrEmpty(name) && name.Length >= 3 && (isAllowed == null || isAllowed(name)))
+            {
+                candidates.Add(name);
+            }
+        }
 
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        var lines = trace.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            for (var j = 0; j < candidates.Count; j++)
+            {
+                if (TextReferencesAssembly(line, candidates[j]))
+                {
+                    return candidates[j];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TextReferencesAssembly(string trace, string asm)
+    {
         // Pattern A: <assemblyName>. with non-identifier, non-dot boundary before it.
         var dotToken = asm + ".";
         var idx = 0;
@@ -451,12 +495,7 @@ public static class ModAttribution
         }
 
         // Pattern C: dynamic XML serializer frames (e.g. ParseAndSetListField_AriandelLibrary_AnimFw_Core_AnimFacingKey).
-        if (trace.ContainsIgnoreCase($"Field_{asm}_") || trace.ContainsIgnoreCase($"Def_{asm}_"))
-        {
-            return true;
-        }
-
-        return false;
+        return trace.ContainsIgnoreCase($"Field_{asm}_") || trace.ContainsIgnoreCase($"Def_{asm}_");
     }
 
     private static bool IsIdentOrDot(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '.';
@@ -691,53 +730,42 @@ public static class ModAttribution
             }
         }
 
-        // 3b: Assembly name match in embedded exception stack trace first, then outer stack trace (minus Harmony footers).
+        // 3b: Assembly name match in frame order (embedded exception trace first, then outer trace minus Harmony footers).
         var isLoadingProgressMsg = error.Message != null &&
                                    error.Message.StartsWith("[Loading Progress]", StringComparison.OrdinalIgnoreCase);
 
-        var embeddedTrace = ExtractEmbeddedStackTrace(error.Message);
-        if (!string.IsNullOrEmpty(embeddedTrace))
+        bool IsAllowedTraceAssembly(string asmName)
         {
-            foreach (var kvp in cache.ByAssemblyName)
+            var candidate = cache.ByAssemblyName[asmName];
+            if (IsIgnoredMod(candidate))
             {
-                var asmName = kvp.Key;
-                var mod = kvp.Value;
-                if (IsIgnoredMod(mod))
-                {
-                    continue;
-                }
-
-                if (isLoadingProgressMsg &&
-                    string.Equals(mod.PackageIdPlayerFacing, "ilyvion.LoadingProgress", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (TraceReferencesAssembly(embeddedTrace, asmName))
-                {
-                    ApplyBlame(error, mod, BlameConfidence.Medium, $"Embedded exception stack trace references assembly '{asmName}'");
-                    return mod;
-                }
+                return false;
             }
+
+            return !isLoadingProgressMsg ||
+                   !string.Equals(candidate.PackageIdPlayerFacing, "ilyvion.LoadingProgress", StringComparison.OrdinalIgnoreCase);
         }
 
-        if (!string.IsNullOrEmpty(error.StackTrace))
+        var embeddedAsm = FindFirstReferencedAssembly(
+            ExtractEmbeddedStackTrace(error.Message),
+            cache.ByAssemblyName.Keys,
+            IsAllowedTraceAssembly);
+        if (embeddedAsm != null)
         {
-            foreach (var kvp in cache.ByAssemblyName)
-            {
-                var asmName = kvp.Key;
-                var mod = kvp.Value;
-                if (IsIgnoredMod(mod))
-                {
-                    continue;
-                }
+            var embeddedMod = cache.ByAssemblyName[embeddedAsm];
+            ApplyBlame(error, embeddedMod, BlameConfidence.Medium, $"Embedded exception stack trace references assembly '{embeddedAsm}'");
+            return embeddedMod;
+        }
 
-                if (TraceReferencesAssembly(error.StackTrace, asmName))
-                {
-                    ApplyBlame(error, mod, BlameConfidence.Medium, $"Stack trace text references assembly '{asmName}'");
-                    return mod;
-                }
-            }
+        var traceAsm = FindFirstReferencedAssembly(
+            error.StackTrace,
+            cache.ByAssemblyName.Keys,
+            IsAllowedTraceAssembly);
+        if (traceAsm != null)
+        {
+            var traceMod = cache.ByAssemblyName[traceAsm];
+            ApplyBlame(error, traceMod, BlameConfidence.Medium, $"Stack trace text references assembly '{traceAsm}'");
+            return traceMod;
         }
 
         // 3c: PackageId or [ModName] mention in the first line of the message text.

@@ -267,16 +267,34 @@ public sealed class ErrorStoreTests
         "Terrain/Surfaces/PollutionFloorSmooth",
         "textures")]
     [InlineData(
+        "Could not load Texture2D at 'BlankTex' in any active mod or in base resources.",
+        true,
+        "Could not load Texture2D under 'root/...' in any active mod or in base resources.",
+        "BlankTex",
+        "textures")]
+    [InlineData(
         "Failed to find any textures at Things/Building/BuildingStyles/Totemic/WallLamp/WallLampTotemic while constructing Multi(initPath=Things/Building/BuildingStyles/Totemic/WallLamp/WallLampTotemic)",
         true,
         "Failed to find any textures under 'Things/Building/...'.",
         "Things/Building/BuildingStyles/Totemic/WallLamp/WallLampTotemic",
         "textures")]
     [InlineData(
+        "Failed to find any textures at Things/My Mod/Chair while constructing Multi(initPath=Things/My Mod/Chair)",
+        true,
+        "Failed to find any textures under 'Things/My Mod/...'.",
+        "Things/My Mod/Chair",
+        "textures")]
+    [InlineData(
         "Collection cannot init: No textures found at path Things/Building/GrayStatue",
         true,
         "Collection cannot init: No textures found under 'Things/Building/...'.",
         "Things/Building/GrayStatue",
+        "paths")]
+    [InlineData(
+        "Collection cannot init: No textures found at path Things/My Mod/Tex",
+        true,
+        "Collection cannot init: No textures found under 'Things/My Mod/...'.",
+        "Things/My Mod/Tex",
         "paths")]
     [InlineData(
         "[SerializeDefXML] Building_BaseOnaholeBed.category keeps the C# default but parent 'FurnitureBase' sets 'Building'; the generated XML elides the field, so the parent value silently applies.",

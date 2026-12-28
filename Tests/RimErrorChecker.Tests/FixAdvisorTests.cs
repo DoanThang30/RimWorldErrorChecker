@@ -106,14 +106,29 @@ public sealed class FixAdvisorTests
     }
 
     [Fact]
-    public void FilterLoadedDependencies_SuppressesLoadedIdsAndNames()
+    public void FilterLoadedDependencies_RequiresDependencyLoadedAboveTarget()
     {
+        var activeMods = new[]
+        {
+            ("brrainz.harmony", "brrainz.harmony", "Harmony", 0),
+            ("OskarPotocki.VanillaFactionsExpanded.Core", "OskarPotocki.VanillaFactionsExpanded.Core", "Vanilla Expanded Framework", 25)
+        };
+
+        // Target at loadOrder 10: Harmony (0) is above (satisfied), VEF (25) is below (still unsatisfied!).
         var filtered = FixAdvisor.FilterLoadedDependencies(
             new[] { "Harmony", "brrainz.harmony", "OskarPotocki.VanillaFactionsExpanded.Core", "Missing.Dep", "missing.dep" },
-            new[] { "brrainz.harmony", "OskarPotocki.VanillaFactionsExpanded.Core" },
-            new[] { "Harmony", "Vanilla Expanded Framework" });
+            activeMods,
+            targetLoadOrder: 10);
 
-        Assert.Equal(new[] { "Missing.Dep" }, filtered);
+        Assert.Equal(new[] { "OskarPotocki.VanillaFactionsExpanded.Core", "Missing.Dep" }, filtered);
+
+        // Target at loadOrder 30: both Harmony (0) and VEF (25) are above.
+        var filteredBelow = FixAdvisor.FilterLoadedDependencies(
+            new[] { "Harmony", "OskarPotocki.VanillaFactionsExpanded.Core", "Missing.Dep" },
+            activeMods,
+            targetLoadOrder: 30);
+
+        Assert.Equal(new[] { "Missing.Dep" }, filteredBelow);
     }
 
     [Fact]

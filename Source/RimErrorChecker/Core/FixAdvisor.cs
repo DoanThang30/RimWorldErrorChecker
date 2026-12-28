@@ -40,47 +40,18 @@ public static class FixAdvisor
         {
             List<string>? missingDeps = null;
             List<string>? activeIncompats = null;
-            List<ModContentPack>? activeMods = null;
-            try
-            {
-                activeMods = LoadedModManager.RunningModsListForReading?.ToList();
-            }
-            catch
-            {
-                // Ignore active mod list lookup failures.
-            }
 
             try
             {
-                var loadedIds = new List<string>();
-                var loadedNames = new List<string>();
-                if (activeMods != null)
+                var rawUnsatisfied = meta.UnsatisfiedDependencies()?.ToList();
+                if (rawUnsatisfied != null && rawUnsatisfied.Count > 0)
                 {
-                    foreach (var activeMod in activeMods)
-                    {
-                        if (activeMod == null)
-                        {
-                            continue;
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(activeMod.PackageId))
-                        {
-                            loadedIds.Add(activeMod.PackageId);
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(activeMod.PackageIdPlayerFacing))
-                        {
-                            loadedIds.Add(activeMod.PackageIdPlayerFacing);
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(activeMod.Name))
-                        {
-                            loadedNames.Add(activeMod.Name);
-                        }
-                    }
+                    var activeMods = LoadedModManager.RunningModsListForReading;
+                    var modEntries = activeMods?
+                        .Where(m => m != null)
+                        .Select(m => (m.PackageId, m.PackageIdPlayerFacing, m.Name, m.loadOrder));
+                    missingDeps = FilterLoadedDependencies(rawUnsatisfied, modEntries, mod!.loadOrder);
                 }
-
-                missingDeps = FilterLoadedDependencies(meta.UnsatisfiedDependencies(), loadedIds, loadedNames);
             }
             catch
             {
@@ -90,6 +61,9 @@ public static class FixAdvisor
             try
             {
                 var incompatList = meta.IncompatibleWith;
+                var activeMods = incompatList != null && incompatList.Count > 0
+                    ? LoadedModManager.RunningModsListForReading
+                    : null;
                 if (incompatList != null && incompatList.Count > 0 && activeMods != null)
                 {
                     activeIncompats = new List<string>();
@@ -130,8 +104,8 @@ public static class FixAdvisor
 
     internal static List<string> FilterLoadedDependencies(
         IEnumerable<string>? unsatisfied,
-        IEnumerable<string>? loadedPackageIds,
-        IEnumerable<string>? loadedModNames)
+        IEnumerable<(string PackageId, string PackageIdPlayerFacing, string Name, int LoadOrder)>? activeMods,
+        int targetLoadOrder)
     {
         var result = new List<string>();
         if (unsatisfied == null)
@@ -139,25 +113,29 @@ public static class FixAdvisor
             return result;
         }
 
-        var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (loadedPackageIds != null)
+        var satisfied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (activeMods != null && targetLoadOrder >= 0)
         {
-            foreach (var id in loadedPackageIds)
+            foreach (var activeMod in activeMods)
             {
-                if (!string.IsNullOrWhiteSpace(id))
+                if (activeMod.LoadOrder < 0 || activeMod.LoadOrder >= targetLoadOrder)
                 {
-                    loaded.Add(id);
+                    continue;
                 }
-            }
-        }
 
-        if (loadedModNames != null)
-        {
-            foreach (var name in loadedModNames)
-            {
-                if (!string.IsNullOrWhiteSpace(name))
+                if (!string.IsNullOrWhiteSpace(activeMod.PackageId))
                 {
-                    loaded.Add(name);
+                    satisfied.Add(activeMod.PackageId);
+                }
+
+                if (!string.IsNullOrWhiteSpace(activeMod.PackageIdPlayerFacing))
+                {
+                    satisfied.Add(activeMod.PackageIdPlayerFacing);
+                }
+
+                if (!string.IsNullOrWhiteSpace(activeMod.Name))
+                {
+                    satisfied.Add(activeMod.Name);
                 }
             }
         }
@@ -170,7 +148,7 @@ public static class FixAdvisor
                 continue;
             }
 
-            if (!loaded.Contains(dep) && seen.Add(dep))
+            if (!satisfied.Contains(dep) && seen.Add(dep))
             {
                 result.Add(dep);
             }
