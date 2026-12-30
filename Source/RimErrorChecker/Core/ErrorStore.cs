@@ -259,7 +259,9 @@ public static class ErrorStore
                 var trailing = message.Substring(lineEnd).Trim();
                 if (trailing.Length > 0 && !stackText.ContainsOrdinal(trailing))
                 {
-                    stackText = string.IsNullOrEmpty(stackText) ? trailing : $"{trailing}\n{stackText}";
+                    stackText = string.IsNullOrEmpty(stackText)
+                        ? trailing
+                        : $"{trailing}\n{ModAttribution.OuterStackSeparator}\n{stackText}";
                 }
             }
         }

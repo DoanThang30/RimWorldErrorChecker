@@ -70,6 +70,33 @@ internal static class ErrorPatternNormalizer
     private static readonly Regex ErrorInitModDefRegex =
         new(@"^Error while initializing '([^']+)' from mod '([^']+)':\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private static readonly Regex JobDriverPhaseRegex =
+        new(@"^Exception in JobDriver ([^:\r\n]+?) for pawn (.+?) driver=([^\s]+)(?:\s+\(toilIndex=(-?\d+)\))?(?:\s+driver\.job=\(([^\s(]+))?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex JobDriverToilRegex =
+        new(@"^JobDriver threw exception in (toil .+?) for pawn (.+?) driver=([^\s]+)(?:\s+\(toilIndex=(-?\d+)\))?(?:\s+driver\.job=\(([^\s(]+))?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ExcTickingThingRegex =
+        new(@"^Exception ticking ([A-Za-z_][A-Za-z0-9_]*?)(\d+)\s+\(at \([^)]+\)\):\s*(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ExcScribeRegex =
+        new(@"^Exception while (saving|loading) ([A-Za-z0-9_.]+)\(([^\r\n]+?)\):\s*(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ScribeCoordsRegex =
+        new(@"\s+at=\([^)]+\)", RegexOptions.Compiled);
+
+    private static readonly Regex TrailingDigitsRegex =
+        new(@"([A-Za-z_][A-Za-z0-9_]*?)\d+\b", RegexOptions.Compiled);
+
+    private static readonly Regex ReleaseDestroyedThingRegex =
+        new(@"^Releasing destroyed thing ([A-Za-z_][A-Za-z0-9_]*?)(\d+) for (.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex NotDeepSavedRegex =
+        new(@"^Object with load ID ([A-Za-z_][A-Za-z0-9_]*?)(\d+) is referenced \(xml node name: ([^)]+)\) but is not deep-saved\.", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ModSkippedRegex =
+        new(@"^(\[[^\]]+\]\s+[A-Za-z0-9_.]+\s+skipped)\s+([^:\r\n]+):\s*(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     internal static NormalizedErrorPattern Normalize(string message)
     {
         var lineEnd = message.IndexOfAny(new[] { '\r', '\n' });
@@ -254,12 +281,162 @@ internal static class ErrorPatternNormalizer
                 variantNoun: "Defs");
         }
 
+        m = JobDriverPhaseRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var phase = m.Groups[1].Value.Trim();
+            var pawn = m.Groups[2].Value.Trim();
+            var driver = m.Groups[3].Value.Trim();
+            var jobDef = m.Groups[5].Success ? m.Groups[5].Value.Trim() : string.Empty;
+            var secondLine = ExtractSecondLine(message, lineEnd);
+            var exHeader = IsExceptionSummaryLine(secondLine) ? secondLine : string.Empty;
+            var jobPart = string.IsNullOrEmpty(jobDef) ? string.Empty : $", job={jobDef}";
+            var exPart = string.IsNullOrEmpty(exHeader) ? string.Empty : $": {exHeader}";
+            return new NormalizedErrorPattern(
+                isCollapsed: true,
+                groupKey: $"JobDriverTick|{phase}|{driver}|{jobDef}|{exHeader}",
+                displayMessage: $"Exception in JobDriver {phase} (driver={driver}{jobPart}){exPart}",
+                variantLabel: pawn,
+                variantNoun: "pawns");
+        }
+
+        m = JobDriverToilRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var toilDesc = m.Groups[1].Value.Trim();
+            var pawn = m.Groups[2].Value.Trim();
+            var driver = m.Groups[3].Value.Trim();
+            var jobDef = m.Groups[5].Success ? m.Groups[5].Value.Trim() : string.Empty;
+            var secondLine = ExtractSecondLine(message, lineEnd);
+            var exHeader = IsExceptionSummaryLine(secondLine) ? secondLine : string.Empty;
+            var jobPart = string.IsNullOrEmpty(jobDef) ? string.Empty : $", job={jobDef}";
+            var exPart = string.IsNullOrEmpty(exHeader) ? string.Empty : $": {exHeader}";
+            return new NormalizedErrorPattern(
+                isCollapsed: true,
+                groupKey: $"JobDriverToil|{toilDesc}|{driver}|{jobDef}|{exHeader}",
+                displayMessage: $"JobDriver threw exception in {toilDesc} (driver={driver}{jobPart}){exPart}",
+                variantLabel: pawn,
+                variantNoun: "pawns");
+        }
+
+        m = ExcTickingThingRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var prefix = m.Groups[1].Value;
+            var digits = m.Groups[2].Value;
+            var detail = m.Groups[3].Value.Trim();
+            return new NormalizedErrorPattern(
+                isCollapsed: true,
+                groupKey: $"ExcTicking|{prefix}|{detail}",
+                displayMessage: $"Exception ticking {prefix}*: {detail}",
+                variantLabel: $"{prefix}{digits}",
+                variantNoun: "things");
+        }
+
+        m = ExcScribeRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var op = m.Groups[1].Value;
+            var typeName = m.Groups[2].Value;
+            var rawArgs = m.Groups[3].Value.Trim();
+            var detail = m.Groups[4].Value.Trim();
+            var normalizedArgs = NormalizeScribeArgs(rawArgs);
+            if (!string.Equals(normalizedArgs, rawArgs, StringComparison.Ordinal))
+            {
+                return new NormalizedErrorPattern(
+                    isCollapsed: true,
+                    groupKey: $"ExcScribe|{op}|{typeName}|{normalizedArgs}|{detail}",
+                    displayMessage: $"Exception while {op} {typeName}({normalizedArgs}): {detail}",
+                    variantLabel: rawArgs,
+                    variantNoun: "objects");
+            }
+        }
+
+        m = ReleaseDestroyedThingRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var prefix = m.Groups[1].Value;
+            var digits = m.Groups[2].Value;
+            var pawn = m.Groups[3].Value.Trim();
+            return new NormalizedErrorPattern(
+                isCollapsed: true,
+                groupKey: $"ReleaseDestroyed|{prefix}",
+                displayMessage: $"Releasing destroyed thing {prefix}* for pawns.",
+                variantLabel: $"{prefix}{digits} ({pawn})",
+                variantNoun: "instances");
+        }
+
+        m = NotDeepSavedRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var prefix = m.Groups[1].Value;
+            var digits = m.Groups[2].Value;
+            var node = m.Groups[3].Value.Trim();
+            return new NormalizedErrorPattern(
+                isCollapsed: true,
+                groupKey: $"NotDeepSaved|{prefix}|{node}",
+                displayMessage: $"Object with load ID {prefix}* is referenced (xml node name: {node}) but is not deep-saved. This will cause errors during loading.",
+                variantLabel: $"{prefix}{digits}",
+                variantNoun: "objects");
+        }
+
+        m = ModSkippedRegex.Match(firstLine);
+        if (m.Success)
+        {
+            var prefix = m.Groups[1].Value.Trim();
+            var target = m.Groups[2].Value.Trim();
+            var detail = m.Groups[3].Value.Trim();
+            return new NormalizedErrorPattern(
+                isCollapsed: true,
+                groupKey: $"ModSkipped|{prefix}|{detail}",
+                displayMessage: $"{prefix}: {detail}",
+                variantLabel: target,
+                variantNoun: "targets");
+        }
+
         return new NormalizedErrorPattern(
             isCollapsed: false,
             groupKey: message,
             displayMessage: message,
             variantLabel: null,
             variantNoun: null);
+    }
+
+    private static string ExtractSecondLine(string message, int firstLineEnd)
+    {
+        if (firstLineEnd < 0 || firstLineEnd >= message.Length)
+        {
+            return string.Empty;
+        }
+
+        var start = firstLineEnd;
+        while (start < message.Length && (message[start] == '\r' || message[start] == '\n'))
+        {
+            start++;
+        }
+
+        if (start >= message.Length)
+        {
+            return string.Empty;
+        }
+
+        var end = message.IndexOfAny(new[] { '\r', '\n' }, start);
+        var line = end >= 0 ? message.Substring(start, end - start) : message.Substring(start);
+        return line.Trim();
+    }
+
+    private static bool IsExceptionSummaryLine(string line) =>
+        !string.IsNullOrEmpty(line) &&
+        !line.StartsWith("at ", StringComparison.OrdinalIgnoreCase) &&
+        !line.StartsWith("[Ref ", StringComparison.OrdinalIgnoreCase) &&
+        !line.StartsWith("- ", StringComparison.Ordinal) &&
+        line.ContainsOrdinal("Exception");
+
+    private static string NormalizeScribeArgs(string rawArgs)
+    {
+        var normalized = ScribeCoordsRegex.Replace(rawArgs, string.Empty);
+        normalized = TrailingDigitsRegex.Replace(normalized, "$1");
+        return normalized.Trim();
     }
 
     private static NormalizedErrorPattern NormalizeTexture(

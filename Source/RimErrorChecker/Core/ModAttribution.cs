@@ -14,6 +14,7 @@ public static class ModAttribution
 {
     private const string SelfPackageId = "jgraham.rimerrorchecker";
     private const string CorePackageId = "Ludeon.RimWorld";
+    internal const string OuterStackSeparator = "--- Outer Stack ---";
 
     private static readonly object CacheSync = new();
     private static readonly Assembly SelfAssembly = typeof(ModAttribution).Assembly;
@@ -47,10 +48,34 @@ public static class ModAttribution
         "Verse.DefDatabase",
         "Verse.LongEventHandler",
         "Verse.Root",
+        "Verse.Root_Play",
+        "Verse.Root_Entry",
+        "Verse.Game",
+        "Verse.TickManager",
+        "Verse.TickList",
+        "Verse.GameComponentUtility",
+        "Verse.MapComponentUtility",
+        "Verse.Scribe",
+        "Verse.ScribeSaver",
+        "Verse.ScribeLoader",
+        "Verse.Scribe_Deep",
+        "Verse.Scribe_Collections",
+        "Verse.Scribe_References",
+        "Verse.Scribe_Values",
+        "Verse.Scribe_Defs",
+        "Verse.SafeSaver",
+        "Verse.GameDataSaveLoader",
+        "Verse.DebugLoadIDsSavingErrorsChecker",
         "Verse.GenThreading",
         "Verse.GenGeneric",
         "Verse.ParseHelper",
-        "RimWorld.DefGenerator"
+        "Verse.AI.JobUtility",
+        "RimWorld.DefGenerator",
+        "RimWorld.Autosaver",
+        "HarmonyLib",
+        "MonoMod",
+        "Waylith",
+        "RimWorldWaylith"
     };
 
     private static readonly string[] HarmonyFooterPrefixes =
@@ -360,6 +385,89 @@ public static class ModAttribution
         return frames.Count > 0 ? string.Join("\n", frames) : string.Empty;
     }
 
+    internal static string ExtractLeadingEmbeddedStackTrace(string? stackTrace)
+    {
+        if (string.IsNullOrEmpty(stackTrace))
+        {
+            return string.Empty;
+        }
+
+        var sepIdx = stackTrace!.IndexOf(OuterStackSeparator, StringComparison.Ordinal);
+        if (sepIdx >= 0)
+        {
+            var body = StripHarmonyPatchFooter(stackTrace.Substring(0, sepIdx));
+            if (string.IsNullOrEmpty(body))
+            {
+                return string.Empty;
+            }
+
+            var lines = body.Split('\n');
+            var frames = new List<string>();
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].Trim();
+                if (trimmed.StartsWith("at ", StringComparison.OrdinalIgnoreCase))
+                {
+                    frames.Add(trimmed);
+                }
+            }
+
+            return frames.Count > 0 ? string.Join("\n", frames) : string.Empty;
+        }
+
+        var stripped = StripHarmonyPatchFooter(stackTrace);
+        if (string.IsNullOrEmpty(stripped))
+        {
+            return string.Empty;
+        }
+
+        var allLines = stripped.Split('\n');
+        var firstNonEmpty = string.Empty;
+        var firstIdx = -1;
+        for (var i = 0; i < allLines.Length; i++)
+        {
+            var trimmed = allLines[i].Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                firstNonEmpty = trimmed;
+                firstIdx = i;
+                break;
+            }
+        }
+
+        if (firstIdx < 0 ||
+            firstNonEmpty.StartsWith("at ", StringComparison.OrdinalIgnoreCase) ||
+            !firstNonEmpty.ContainsOrdinal("Exception"))
+        {
+            return string.Empty;
+        }
+
+        var collected = new List<string>();
+        for (var i = firstIdx + 1; i < allLines.Length; i++)
+        {
+            var trimmed = allLines[i].Trim();
+            if (trimmed.StartsWith("at Verse.Log.", StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            if (trimmed.StartsWith("at ", StringComparison.OrdinalIgnoreCase))
+            {
+                collected.Add(trimmed);
+            }
+        }
+
+        return collected.Count > 0 ? string.Join("\n", collected) : string.Empty;
+    }
+
+    private static bool IsFrameworkStackFrameLine(string trimmedLine) =>
+        trimmedLine.StartsWith("at MonoMod.", StringComparison.OrdinalIgnoreCase) ||
+        trimmedLine.StartsWith("at HarmonyLib.", StringComparison.OrdinalIgnoreCase) ||
+        trimmedLine.StartsWith("at System.", StringComparison.OrdinalIgnoreCase) ||
+        trimmedLine.StartsWith("at Waylith.", StringComparison.OrdinalIgnoreCase) ||
+        trimmedLine.StartsWith("at RimWorldWaylith.", StringComparison.OrdinalIgnoreCase) ||
+        trimmedLine.StartsWith("at Verse.Log.", StringComparison.OrdinalIgnoreCase);
+
     internal static string? ExtractRootNamespace(string? fullTypeName)
     {
         if (string.IsNullOrWhiteSpace(fullTypeName))
@@ -422,22 +530,52 @@ public static class ModAttribution
         IEnumerable<string> assemblyNames,
         Func<string, bool>? isAllowed = null)
     {
+        return FindFirstReferencedTraceKey(
+            stackTrace,
+            assemblyNames,
+            rootNamespaces: null,
+            out _,
+            isAllowedAssembly: isAllowed,
+            isAllowedNamespace: null);
+    }
+
+    internal static string? FindFirstReferencedTraceKey(
+        string? stackTrace,
+        IEnumerable<string> assemblyNames,
+        IEnumerable<string>? rootNamespaces,
+        out bool matchedRootNamespace,
+        Func<string, bool>? isAllowedAssembly = null,
+        Func<string, bool>? isAllowedNamespace = null)
+    {
+        matchedRootNamespace = false;
         var trace = StripHarmonyPatchFooter(stackTrace);
         if (string.IsNullOrEmpty(trace))
         {
             return null;
         }
 
-        var candidates = new List<string>();
+        var asmCandidates = new List<string>();
         foreach (var name in assemblyNames)
         {
-            if (!string.IsNullOrEmpty(name) && name.Length >= 3 && (isAllowed == null || isAllowed(name)))
+            if (!string.IsNullOrEmpty(name) && name.Length >= 3 && (isAllowedAssembly == null || isAllowedAssembly(name)))
             {
-                candidates.Add(name);
+                asmCandidates.Add(name);
             }
         }
 
-        if (candidates.Count == 0)
+        var nsCandidates = new List<string>();
+        if (rootNamespaces != null)
+        {
+            foreach (var ns in rootNamespaces)
+            {
+                if (!string.IsNullOrEmpty(ns) && ns.Length >= 3 && (isAllowedNamespace == null || isAllowedNamespace(ns)))
+                {
+                    nsCandidates.Add(ns);
+                }
+            }
+        }
+
+        if (asmCandidates.Count == 0 && nsCandidates.Count == 0)
         {
             return null;
         }
@@ -451,11 +589,31 @@ public static class ModAttribution
                 continue;
             }
 
-            for (var j = 0; j < candidates.Count; j++)
+            var trimmed = line.Trim();
+            if (IsFrameworkStackFrameLine(trimmed))
             {
-                if (TextReferencesAssembly(line, candidates[j]))
+                continue;
+            }
+
+            for (var j = 0; j < asmCandidates.Count; j++)
+            {
+                if (TextReferencesAssembly(trimmed, asmCandidates[j]))
                 {
-                    return candidates[j];
+                    return asmCandidates[j];
+                }
+            }
+
+            if (nsCandidates.Count > 0)
+            {
+                var inIdx = trimmed.IndexOf(" in ", StringComparison.OrdinalIgnoreCase);
+                var methodPart = inIdx >= 0 ? trimmed.Substring(0, inIdx) : trimmed;
+                for (var j = 0; j < nsCandidates.Count; j++)
+                {
+                    if (methodPart.StartsWith("at " + nsCandidates[j] + ".", StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedRootNamespace = true;
+                        return nsCandidates[j];
+                    }
                 }
             }
         }
@@ -585,6 +743,46 @@ public static class ModAttribution
             return activeXmlMod;
         }
 
+        var isLoadingProgressMsg = error.Message != null &&
+                                   error.Message.StartsWith("[Loading Progress]", StringComparison.OrdinalIgnoreCase);
+
+        // Pre-Tier 1: Embedded exception stack trace inside the message (or leading segment before OuterStackSeparator).
+        // When RimWorld catches a JobDriver/Scribe exception and logs it via an error-recovery frame, the failing mod
+        // has already unwound off the live StackTrace and only exists in the embedded exception text.
+        var embeddedTrace = ExtractEmbeddedStackTrace(error.Message);
+        if (string.IsNullOrEmpty(embeddedTrace))
+        {
+            embeddedTrace = ExtractLeadingEmbeddedStackTrace(error.StackTrace);
+        }
+
+        if (!string.IsNullOrEmpty(embeddedTrace))
+        {
+            var rootNsMap = cache.GetOrBuildRootNamespaces();
+
+            bool IsAllowedEmbeddedAsm(string asmName) =>
+                cache.ByAssemblyName.TryGetValue(asmName, out var candidate) &&
+                IsAllowedTraceMod(candidate, asmName, isLoadingProgressMsg);
+
+            bool IsAllowedEmbeddedNs(string ns) =>
+                rootNsMap.TryGetValue(ns, out var candidate) &&
+                IsAllowedTraceMod(candidate, null, isLoadingProgressMsg);
+
+            var matchedKey = FindFirstReferencedTraceKey(
+                embeddedTrace,
+                cache.ByAssemblyName.Keys,
+                rootNsMap.Keys,
+                out var matchedRootNs,
+                IsAllowedEmbeddedAsm,
+                IsAllowedEmbeddedNs);
+
+            if (matchedKey != null)
+            {
+                var embeddedMod = matchedRootNs ? rootNsMap[matchedKey] : cache.ByAssemblyName[matchedKey];
+                ApplyBlame(error, embeddedMod, BlameConfidence.High, $"Embedded exception stack frame: {matchedKey}");
+                return embeddedMod;
+            }
+        }
+
         // Tier 1 & Tier 2: Inspect live stack frames for direct assembly hits and Harmony patches.
         if (liveTrace != null)
         {
@@ -603,6 +801,8 @@ public static class ModAttribution
                 string? harmonyOwner = null;
                 MethodBase? harmonyTarget = null;
                 ModContentPack? harmonyMod = null;
+                const int MaxHarmonyConflictFrameDepth = 3;
+                var nonInfraFramesChecked = 0;
 
                 foreach (var frame in frames)
                 {
@@ -621,80 +821,93 @@ public static class ModAttribution
                         continue;
                     }
 
-                    // Tier 1: Direct non-official, non-self mod assembly frame.
-                    if (blamedMod == null)
+                    var declaringType = frameMethod.DeclaringType;
+                    var isInfra = IsInfrastructureMethod(declaringType?.FullName);
+
+                    // Tier 1: Direct non-official, non-self, non-infrastructure mod assembly frame.
+                    if (blamedMod == null && !isInfra)
                     {
-                        var declaringType = frameMethod.DeclaringType;
                         var asm = declaringType?.Assembly;
-                        if (asm != null && asm != SelfAssembly && cache.ByAssembly.TryGetValue(asm, out var directMod) && !IsIgnoredMod(directMod))
+                        var asmName = asm?.GetName().Name;
+                        if (asm != null &&
+                            asm != SelfAssembly &&
+                            !string.Equals(asmName, "0Harmony", StringComparison.OrdinalIgnoreCase) &&
+                            cache.ByAssembly.TryGetValue(asm, out var directMod) &&
+                            !IsIgnoredMod(directMod))
                         {
                             blamedMod = directMod;
                             ApplyBlame(
                                 error,
                                 directMod,
                                 BlameConfidence.High,
-                                $"Assembly stack frame: {asm.GetName().Name} ({declaringType?.Name ?? "?"}.{frameMethod.Name})");
+                                $"Assembly stack frame: {asmName} ({declaringType?.Name ?? "?"}.{frameMethod.Name})");
                         }
                     }
 
                     // Tier 2: Check Harmony patches on the original method (and record multi-mod conflicts),
-                    // skipping logging/loading infrastructure frames that wrap unrelated mod errors.
-                    MethodBase? origMethod = null;
-                    Patches? patchInfo = null;
-                    try
+                    // skipping logging/loading/game-loop infrastructure frames and limiting depth so outer callers don't pollute conflicts.
+                    if (!isInfra && nonInfraFramesChecked < MaxHarmonyConflictFrameDepth)
                     {
-                        origMethod = Harmony.GetOriginalMethodFromStackframe(frame) ?? frameMethod;
-                        if (origMethod == null || IsInfrastructureMethod(origMethod.DeclaringType?.FullName))
+                        nonInfraFramesChecked++;
+
+                        MethodBase? origMethod = null;
+                        Patches? patchInfo = null;
+                        try
                         {
-                            continue;
+                            origMethod = Harmony.GetOriginalMethodFromStackframe(frame) ?? frameMethod;
+                            if (origMethod != null && !IsInfrastructureMethod(origMethod.DeclaringType?.FullName))
+                            {
+                                patchInfo = Harmony.GetPatchInfo(origMethod);
+                            }
+                        }
+                        catch
+                        {
+                            patchInfo = null;
                         }
 
-                        patchInfo = Harmony.GetPatchInfo(origMethod);
+                        if (patchInfo != null && origMethod != null)
+                        {
+                            var methodPatchMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var patch in EnumeratePatches(patchInfo))
+                            {
+                                if (patch == null || string.Equals(patch.owner, RimErrorCheckerMod.HarmonyId, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+
+                                var patchMod = ResolvePatchMod(patch, cache);
+                                if (patchMod != null && IsIgnoredMod(patchMod))
+                                {
+                                    continue;
+                                }
+
+                                var ownerLabel = patchMod != null
+                                    ? patchMod.PackageIdPlayerFacing
+                                    : (string.IsNullOrWhiteSpace(patch.owner) ? "unknown" : patch.owner);
+
+                                methodPatchMods.Add(ownerLabel);
+
+                                if (harmonyMod == null && patchMod != null)
+                                {
+                                    harmonyMod = patchMod;
+                                    harmonyOwner = ownerLabel;
+                                    harmonyTarget = origMethod;
+                                }
+                            }
+
+                            if (methodPatchMods.Count >= 2)
+                            {
+                                foreach (var owner in methodPatchMods)
+                                {
+                                    conflictingOwners.Add(owner);
+                                }
+                            }
+                        }
                     }
-                    catch
+
+                    if (blamedMod != null)
                     {
-                        continue;
-                    }
-
-                    if (patchInfo == null || origMethod == null)
-                    {
-                        continue;
-                    }
-
-                    var methodPatchMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var patch in EnumeratePatches(patchInfo))
-                    {
-                        if (patch == null || string.Equals(patch.owner, RimErrorCheckerMod.HarmonyId, StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        var patchMod = ResolvePatchMod(patch, cache);
-                        if (patchMod != null && IsIgnoredMod(patchMod))
-                        {
-                            continue;
-                        }
-
-                        var ownerLabel = patchMod != null
-                            ? patchMod.PackageIdPlayerFacing
-                            : (string.IsNullOrWhiteSpace(patch.owner) ? "unknown" : patch.owner);
-
-                        methodPatchMods.Add(ownerLabel);
-
-                        if (harmonyMod == null && patchMod != null)
-                        {
-                            harmonyMod = patchMod;
-                            harmonyOwner = ownerLabel;
-                            harmonyTarget = origMethod;
-                        }
-                    }
-
-                    if (methodPatchMods.Count >= 2)
-                    {
-                        foreach (var owner in methodPatchMods)
-                        {
-                            conflictingOwners.Add(owner);
-                        }
+                        break;
                     }
                 }
 
@@ -731,25 +944,21 @@ public static class ModAttribution
         }
 
         // 3b: Assembly name match in frame order (embedded exception trace first, then outer trace minus Harmony footers).
-        var isLoadingProgressMsg = error.Message != null &&
-                                   error.Message.StartsWith("[Loading Progress]", StringComparison.OrdinalIgnoreCase);
-
-        bool IsAllowedTraceAssembly(string asmName)
-        {
-            var candidate = cache.ByAssemblyName[asmName];
-            if (IsIgnoredMod(candidate))
-            {
-                return false;
-            }
-
-            return !isLoadingProgressMsg ||
-                   !string.Equals(candidate.PackageIdPlayerFacing, "ilyvion.LoadingProgress", StringComparison.OrdinalIgnoreCase);
-        }
+        bool IsAllowedTraceAssembly(string asmName) =>
+            cache.ByAssemblyName.TryGetValue(asmName, out var candidate) &&
+            IsAllowedTraceMod(candidate, asmName, isLoadingProgressMsg);
 
         var embeddedAsm = FindFirstReferencedAssembly(
             ExtractEmbeddedStackTrace(error.Message),
             cache.ByAssemblyName.Keys,
             IsAllowedTraceAssembly);
+        if (embeddedAsm == null)
+        {
+            embeddedAsm = FindFirstReferencedAssembly(
+                ExtractLeadingEmbeddedStackTrace(error.StackTrace),
+                cache.ByAssemblyName.Keys,
+                IsAllowedTraceAssembly);
+        }
         if (embeddedAsm != null)
         {
             var embeddedMod = cache.ByAssemblyName[embeddedAsm];
@@ -1120,4 +1329,21 @@ public static class ModAttribution
 
     private static bool IsIgnoredMod(ModContentPack mod) =>
         mod.IsOfficialMod || IsSelf(mod);
+
+    private static bool IsAllowedTraceMod(ModContentPack candidate, string? asmName, bool isLoadingProgressMsg)
+    {
+        if (IsIgnoredMod(candidate))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(asmName) &&
+            string.Equals(asmName, "0Harmony", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !isLoadingProgressMsg ||
+               !string.Equals(candidate.PackageIdPlayerFacing, "ilyvion.LoadingProgress", StringComparison.OrdinalIgnoreCase);
+    }
 }

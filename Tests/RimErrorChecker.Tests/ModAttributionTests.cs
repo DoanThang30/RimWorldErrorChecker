@@ -65,6 +65,20 @@ public sealed class ModAttributionTests
     [InlineData("Verse.DefDatabase`1", true)]
     [InlineData("RimWorld.DefGenerator", true)]
     [InlineData("System.Threading.Thread", true)]
+    [InlineData("Verse.TickManager", true)]
+    [InlineData("Verse.TickList", true)]
+    [InlineData("Verse.Game", true)]
+    [InlineData("Verse.Root_Play", true)]
+    [InlineData("Verse.GameDataSaveLoader", true)]
+    [InlineData("Verse.SafeSaver", true)]
+    [InlineData("Verse.Scribe_Deep", true)]
+    [InlineData("Verse.DebugLoadIDsSavingErrorsChecker", true)]
+    [InlineData("RimWorld.Autosaver", true)]
+    [InlineData("Verse.AI.JobUtility", true)]
+    [InlineData("HarmonyLib.Harmony", true)]
+    [InlineData("MonoMod.Core.Interop.CoreCLR", true)]
+    [InlineData("Waylith.EngineApplication", true)]
+    [InlineData("RimWorldWaylith.Program", true)]
     [InlineData("RimWorld.Pawn_HealthTracker", false)]
     [InlineData("Verse.Pawn", false)]
     [InlineData("MyMod.Patch", false)]
@@ -191,5 +205,74 @@ public sealed class ModAttributionTests
         Assert.Null(ModAttribution.FindFirstReferencedAssembly(
             "    - PREFIX ordpus.logafterdeferror: Verse.Log.Warning <- Void LogAfterDefError.Log_Warning:Prefix()",
             candidates));
+    }
+
+    [Fact]
+    public void ExtractLeadingEmbeddedStackTrace_HandlesSeparatorWithoutSeparatorAndPlainOuterTrace()
+    {
+        const string withSeparator =
+            "System.TypeLoadException: Could not load type 'rjw.RJWSettings'\n" +
+            "[Ref 9C38527D]\n" +
+            "   at RJW_Onahole.Patches.SexUtility_Patch.CumFilthGenerator_Prefix(Pawn pawn) in /mnt/e/Repos/RJW_Onahole/Patches.cs:line 212\n" +
+            "    - PREFIX RJW_Onahole: rjw.SexUtility.CumFilthGenerator <- Boolean RJW_Onahole.Patches.SexUtility_Patch:CumFilthGenerator_Prefix(Pawn pawn)\n" +
+            "--- Outer Stack ---\n" +
+            "   at Verse.Log.Error(String text)\n" +
+            "   at RimTurbo.Core.ParallelPreTickEngine.TickListTickPrefix(TickList __instance)";
+
+        var fromSep = ModAttribution.ExtractLeadingEmbeddedStackTrace(withSeparator);
+        Assert.Contains("RJW_Onahole.Patches.SexUtility_Patch.CumFilthGenerator_Prefix", fromSep);
+        Assert.DoesNotContain("RimTurbo", fromSep);
+        Assert.DoesNotContain("- PREFIX", fromSep);
+
+        const string withoutSeparator =
+            "System.NullReferenceException: Object reference not set\n" +
+            "   at Build_From_Inventory.JobTargetDrop.<>c__DisplayClass1_0.<DropThing>b__0() in /workspace/JobTargetDrop.cs:line 46\n" +
+            "   at Verse.Log.Error(String text)\n" +
+            "   at RimTurbo.Core.FastPawnTickPatches.ExecuteFusedPawnTickInterval()";
+
+        var withoutSep = ModAttribution.ExtractLeadingEmbeddedStackTrace(withoutSeparator);
+        Assert.Contains("Build_From_Inventory.JobTargetDrop", withoutSep);
+        Assert.DoesNotContain("Verse.Log.Error", withoutSep);
+        Assert.DoesNotContain("RimTurbo", withoutSep);
+
+        const string plainOuter =
+            "   at Verse.Log.Error(String text)\n" +
+            "   at RimTurbo.Core.ParallelPreTickEngine.TickListTickPrefix(TickList __instance)";
+
+        Assert.Equal(string.Empty, ModAttribution.ExtractLeadingEmbeddedStackTrace(plainOuter));
+    }
+
+    [Fact]
+    public void FindFirstReferencedTraceKey_SkipsMonoModAndZeroHarmonyAndMatchesRootNamespaceWithPdbPaths()
+    {
+        const string onaholeTrace =
+            "   at MonoMod.Core.Interop.CoreCLR.V60.InvokeCompileMethod() in 0Harmony:token 0x6002269+0x17\n" +
+            "   at MonoMod.Core.Platforms.Runtimes.Core60Runtime.JitHookDelegateHolder.CompileMethodHook() in 0Harmony:token 0x6001fe8+0x91\n" +
+            "   at RJW_Onahole.Patches.SexUtility_Patch.CumFilthGenerator_Prefix(Pawn pawn) in /mnt/e/Repos/RJW_Onahole/Source/RJW_Onahole/Patches/UtilityPatches.cs:line 212\n" +
+            "   at rjw.SexUtility.CumFilthGenerator(Pawn pawn, SexProps props) in D:\\game\\RimWorld\\Mods\\rjw-master\\1.7\\Source\\Common\\Helpers\\SexUtility.cs:line 202";
+
+        var asms = new[] { "0Harmony", "RJW_Onahole", "RJW" };
+        Assert.Equal("RJW_Onahole", ModAttribution.FindFirstReferencedAssembly(onaholeTrace, asms));
+
+        var onaholeKey = ModAttribution.FindFirstReferencedTraceKey(
+            onaholeTrace,
+            asms,
+            new[] { "RJW_Onahole", "rjw" },
+            out var onaholeMatchedNs);
+        Assert.Equal("RJW_Onahole", onaholeKey);
+        Assert.False(onaholeMatchedNs);
+
+        const string buildFromInvTrace =
+            "   at Verse.PathFinderMapData.Notify_Reservation(Reservation reservation) in Assembly-CSharp.dll:token 0x6001ab8+0x1c\n" +
+            "   at Verse.AI.ReservationManager.Release(LocalTargetInfo target, Pawn claimant, Job job) in Assembly-CSharp.dll:token 0x6004572+0x148\n" +
+            "   at Build_From_Inventory.JobTargetDrop.<>c__DisplayClass1_0.<DropThing>b__0() in /workspace/MemeGoddess/RimWorld-BuildFromInventory/Source/JobTargetDrop.cs:line 46";
+
+        var bfiKey = ModAttribution.FindFirstReferencedTraceKey(
+            buildFromInvTrace,
+            new[] { "0Harmony", "RimTurbo" },
+            new[] { "Build_From_Inventory" },
+            out var bfiMatchedNs);
+        Assert.Equal("Build_From_Inventory", bfiKey);
+        Assert.True(bfiMatchedNs);
     }
 }

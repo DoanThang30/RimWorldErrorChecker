@@ -315,6 +315,48 @@ public sealed class ErrorStoreTests
         "sbz_SafeASF",
         "Defs")]
     [InlineData(
+        "Exception in JobDriver fixed tick for pawn Graham driver=JobDriver_Masturbate (toilIndex=1) driver.job=(RJW_Masturbate (Job_37502) A = Thing_Human1300 C = (145, 0, 76) Giver = JobGiver_SexDecision [workGiverDef: null])\nSystem.TypeLoadException: Could not load type 'rjw.RJWSettings' from assembly 'RJW, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.",
+        true,
+        "Exception in JobDriver fixed tick (driver=JobDriver_Masturbate, job=RJW_Masturbate): System.TypeLoadException: Could not load type 'rjw.RJWSettings' from assembly 'RJW, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.",
+        "Graham",
+        "pawns")]
+    [InlineData(
+        "JobDriver threw exception in toil unnamed's initAction for pawn Sappy driver=JobDriver_HaulToContainer (toilIndex=0) driver.job=(HaulToContainer (Job_38454) A = Thing_Steel53453 B = Thing_Blueprint_HeavyBridge54637 C = Thing_Frame_HeavyBridge54847)\nSystem.NullReferenceException: Object reference not set to an instance of an object.",
+        true,
+        "JobDriver threw exception in toil unnamed's initAction (driver=JobDriver_HaulToContainer, job=HaulToContainer): System.NullReferenceException: Object reference not set to an instance of an object.",
+        "Sappy",
+        "pawns")]
+    [InlineData(
+        "Exception ticking Human1234 (at (12, 0, 34)): System.NullReferenceException: Object reference not set",
+        true,
+        "Exception ticking Human*: System.NullReferenceException: Object reference not set",
+        "Human1234",
+        "things")]
+    [InlineData(
+        "Exception while saving CompDeepStorage(parent=Blueprint_ReelStorageSpacerContainerStack58509 at=(130, 0, 86)): System.NullReferenceException: Object reference not set to an instance of an object.",
+        true,
+        "Exception while saving CompDeepStorage(parent=Blueprint_ReelStorageSpacerContainerStack): System.NullReferenceException: Object reference not set to an instance of an object.",
+        "parent=Blueprint_ReelStorageSpacerContainerStack58509 at=(130, 0, 86)",
+        "objects")]
+    [InlineData(
+        "Releasing destroyed thing Thing_Steel53453 for Sappy",
+        true,
+        "Releasing destroyed thing Thing_Steel* for pawns.",
+        "Thing_Steel53453 (Sappy)",
+        "instances")]
+    [InlineData(
+        "Object with load ID Thing_Human52077 is referenced (xml node name: li) but is not deep-saved. This will cause errors during loading.",
+        true,
+        "Object with load ID Thing_Human* is referenced (xml node name: li) but is not deep-saved. This will cause errors during loading.",
+        "Thing_Human52077",
+        "objects")]
+    [InlineData(
+        "[RJW_Onahole] JobGiver_UseOnahole skipped Chinchilla50385: System.TypeLoadException: Could not load type 'rjw.RJWSettings' from assembly 'RJW, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.",
+        true,
+        "[RJW_Onahole] JobGiver_UseOnahole skipped: System.TypeLoadException: Could not load type 'rjw.RJWSettings' from assembly 'RJW, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.",
+        "Chinchilla50385",
+        "targets")]
+    [InlineData(
         "Custom one-off log message",
         false,
         "Custom one-off log message",
@@ -415,5 +457,41 @@ public sealed class ErrorStoreTests
         }
 
         Assert.Equal(1000, ErrorStore.GetSnapshot()[0].Count);
+    }
+
+    [Fact]
+    public void PatternCollapsing_GroupsSameJobDriverExceptionSeparatesDifferentExceptionsAndMarksOuterStack()
+    {
+        const string ex1PawnA =
+            "Exception in JobDriver fixed tick for pawn Graham driver=JobDriver_Masturbate (toilIndex=1) driver.job=(RJW_Masturbate (Job_37502) A = Thing_Human1300 C = (145, 0, 76))\n" +
+            "System.TypeLoadException: Could not load type 'rjw.RJWSettings'.\n" +
+            "   at RJW_Onahole.Patches.SexUtility_Patch.CumFilthGenerator_Prefix(Pawn pawn)";
+
+        const string ex1PawnB =
+            "Exception in JobDriver fixed tick for pawn Four Eyes driver=JobDriver_Masturbate (toilIndex=1) driver.job=(RJW_Masturbate (Job_38266) A = Thing_Human1244 C = (117, 0, 93))\n" +
+            "System.TypeLoadException: Could not load type 'rjw.RJWSettings'.\n" +
+            "   at RJW_Onahole.Patches.SexUtility_Patch.CumFilthGenerator_Prefix(Pawn pawn)";
+
+        const string ex2PawnA =
+            "Exception in JobDriver fixed tick for pawn Graham driver=JobDriver_Masturbate (toilIndex=1) driver.job=(RJW_Masturbate (Job_39999) A = Thing_Human1300 C = (145, 0, 76))\n" +
+            "System.NullReferenceException: Object reference not set to an instance of an object.\n" +
+            "   at OtherMod.Patch.Run()";
+
+        ErrorStore.RecordCore(ErrorSeverity.Error, ex1PawnA, "   at Verse.Log.Error(String text)", null, 1, false, false, null, null, null);
+        ErrorStore.RecordCore(ErrorSeverity.Error, ex1PawnB, "   at Verse.Log.Error(String text)", null, 1, false, false, null, null, null);
+        ErrorStore.RecordCore(ErrorSeverity.Error, ex2PawnA, "   at Verse.Log.Error(String text)", null, 1, false, false, null, null, null);
+
+        Assert.Equal(2, ErrorStore.TotalCount);
+        var snapshot = ErrorStore.GetSnapshot();
+
+        var first = snapshot[0];
+        Assert.Equal(2, first.Count);
+        Assert.Equal(2, first.UniqueVariantCount);
+        Assert.Contains("Affected pawns (2): Graham, Four Eyes", first.FormatVariantsLine());
+        Assert.Contains(ModAttribution.OuterStackSeparator, first.StackTrace);
+
+        var second = snapshot[1];
+        Assert.Equal(1, second.Count);
+        Assert.Contains("NullReferenceException", second.Message);
     }
 }
